@@ -223,7 +223,7 @@ export interface SetupStatus {
   configured: boolean;
   serverName?: string;
   plexUrl?: string;
-  allowPlexFriends: boolean;
+  allowPlexFriends?: boolean;
 }
 
 export interface DiscoveredPlexConnection {

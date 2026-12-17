@@ -85,8 +85,23 @@ export function SessionPage({ roomCode, onBackHome, onRequireJoin }: SessionPage
 
   const lastDeckIdRef = useRef<string | null>(null);
   const lastHadKnockoutRef = useRef(false);
+  const wasFiltersOpenRef = useRef(false);
 
   const swipeMatch = snapshot?.swipeMatch ?? null;
+
+  // Sync draft deck builder fields with active session config when Host opens Deck sheet
+  useEffect(() => {
+    const justOpened = filtersOpen && !wasFiltersOpenRef.current;
+    wasFiltersOpenRef.current = filtersOpen;
+    if (!justOpened || !swipeMatch) return;
+    setCategory(swipeMatch.config.category ?? 'unwatched');
+    setLibraryFilter(
+      swipeMatch.config.libraryFilter === 'all' ? 'movie' : swipeMatch.config.libraryFilter
+    );
+    setSelectedGenre(swipeMatch.config.genre ?? '');
+    setUnwatchedOnly(swipeMatch.config.unwatchedOnly);
+    setDeckSize(swipeMatch.config.deckSize);
+  }, [filtersOpen, swipeMatch]);
 
   useEffect(() => {
     if (!filtersOpen || selfRole !== 'host') return;

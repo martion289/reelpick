@@ -46,7 +46,6 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
     let cancelled = false;
     let reconnectAttempt = 0;
     let reconnectTimer: number | null = null;
-    let keepAliveTimer: number | null = null;
 
     const connect = () => {
       if (cancelled) return;
@@ -114,10 +113,6 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
       };
 
       ws.onclose = (closeEvt) => {
-        if (keepAliveTimer !== null) {
-          clearInterval(keepAliveTimer);
-          keepAliveTimer = null;
-        }
         setConnected(false);
         wsRef.current = null;
 
@@ -141,7 +136,6 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
 
     return () => {
       cancelled = true;
-      if (keepAliveTimer !== null) clearInterval(keepAliveTimer);
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       wsRef.current?.close();
       wsRef.current = null;

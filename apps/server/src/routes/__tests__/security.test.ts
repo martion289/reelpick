@@ -11,10 +11,20 @@ import {
   signSessionToken
 } from '../../auth/tokens.js';
 import { resolveRoomParticipant } from '../../context.js';
+import { PlexClient } from '../../plex/client.js';
 
 function createMockFetch(): typeof fetch {
   return (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
+    if (url.startsWith('http://127.0.0.1:39999')) {
+      return new Response('Unreachable', { status: 503 });
+    }
+    if (url.startsWith('http://127.0.0.1:39998')) {
+      return new Response(
+        JSON.stringify({ MediaContainer: { machineIdentifier: 'other-machine', version: '1.41' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
     if (url.includes('/identity')) {
       return new Response(
         JSON.stringify({ MediaContainer: { machineIdentifier: 'mock-machine', version: '1.41' } }),
@@ -297,12 +307,15 @@ describe('Security, Guest Isolation, Setup & OAuth Return', () => {
     }
   });
 
-  it('validates untrusted WebSocket origins', () => {
+  it('validates untrusted WebSocket origins including missing Origin when required', () => {
     expect(
       isAllowedWsOrigin('https://swipe.example.com', 'https://swipe.example.com', 'swipe.example.com')
     ).toBe(true);
     expect(
       isAllowedWsOrigin('https://evil.attacker', 'https://swipe.example.com', 'swipe.example.com')
+    ).toBe(false);
+    expect(
+      isAllowedWsOrigin(undefined, 'https://swipe.example.com', 'swipe.example.com', true)
     ).toBe(false);
   });
 
@@ -451,13 +464,79 @@ describe('Security, Guest Isolation, Setup & OAuth Return', () => {
       const emptyPin = await app.inject({
         method: 'POST',
         url: '/api/setup/plex/pin',
-        headers: { host: 'swipe.example.com', 'x-forwarded-proto': 'https' }
+        headers: {
+          host: 'evil.attacker',
+          'x-forwarded-host': 'evil.attacker',
+          'x-forwarded-proto': 'http'
+        }
       });
       expect(emptyPin.statusCode).toBe(200);
       const emptyParams = new URLSearchParams(
         ((emptyPin.json() as { authUrl: string }).authUrl.split('#?')[1] ?? '')
       );
       expect(emptyParams.get('forwardUrl')).toBe('https://swipe.example.com/?setupPin=987654');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('hides plexUrl from unauthenticated setup status, validates admin plexUrl, and caches artwork', async () => {
+    const { app, hostCookie } = await setupTestServer();
+    try {
+      const publicStatus = await app.inject({ method: 'GET', url: '/api/setup/status' });
+      expect(publicStatus.statusCode).toBe(200);
+      expect(publicStatus.json()).toEqual({ configured: true });
+
+      const adminStatus = await app.inject({
+        method: 'GET',
+        url: '/api/setup/status',
+        headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` }
+      });
+      expect(adminStatus.statusCode).toBe(200);
+      expect(adminStatus.json().plexUrl).toBe('http://127.0.0.1:32400');
+
+      const badScheme = await app.inject({
+        method: 'PATCH',
+        url: '/api/admin/settings',
+        headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` },
+        payload: { plexUrl: 'ftp://127.0.0.1:32400' }
+      });
+      expect(badScheme.statusCode).toBe(400);
+
+      const unreachable = await app.inject({
+        method: 'PATCH',
+        url: '/api/admin/settings',
+        headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` },
+        payload: { plexUrl: 'http://127.0.0.1:39999' }
+      });
+      expect(unreachable.statusCode).toBe(400);
+
+      const wrongMachine = await app.inject({
+        method: 'PATCH',
+        url: '/api/admin/settings',
+        headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` },
+        payload: { plexUrl: 'http://127.0.0.1:39998' }
+      });
+      expect(wrongMachine.statusCode).toBe(400);
+
+      let artFetches = 0;
+      const countingFetch: typeof fetch = async () => {
+        artFetches += 1;
+        return new Response(new Uint8Array([9, 8, 7]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' }
+        });
+      };
+      const cachedClient = new PlexClient({
+        baseUrl: 'http://127.0.0.1:32400',
+        token: 'tok-cache',
+        clientId: 'cid',
+        fetchFn: countingFetch
+      });
+      const first = await cachedClient.fetchArtwork('/library/metadata/1/thumb/999', 400, 600);
+      const second = await cachedClient.fetchArtwork('/library/metadata/1/thumb/999', 400, 600);
+      expect(first?.buffer).toEqual(second?.buffer);
+      expect(artFetches).toBe(1);
     } finally {
       await app.close();
     }

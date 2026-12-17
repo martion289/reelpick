@@ -1,6 +1,7 @@
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE_NAME = `reelpick-shell-${CACHE_VERSION}`;
-const SHELL_URLS = ['/', '/manifest.json', '/offline.html', '/favicon.svg', '/icons/icon-192.png'];
+const SHELL_URLS = ['/offline.html', '/manifest.json', '/favicon.svg', '/icons/icon-192.png'];
+const MAX_CACHED_ASSETS = 30;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,6 +27,18 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+async function putAssetWithCap(request, response) {
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(request, response);
+  const keys = await cache.keys();
+  const assetKeys = keys.filter((k) => new URL(k.url).pathname.startsWith('/assets/'));
+  if (assetKeys.length > MAX_CACHED_ASSETS) {
+    await Promise.all(
+      assetKeys.slice(0, assetKeys.length - MAX_CACHED_ASSETS).map((k) => cache.delete(k))
+    );
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -47,17 +60,36 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then(
-      (cached) =>
-        cached ||
-        fetch(request).then((res) => {
-          if (res.ok && (url.pathname.startsWith('/assets/') || SHELL_URLS.includes(url.pathname))) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
-          }
-          return res;
-        })
-    )
-  );
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then(
+        (cached) =>
+          cached ||
+          fetch(request).then((res) => {
+            if (res.ok) {
+              putAssetWithCap(request, res.clone()).catch(() => undefined);
+            }
+            return res;
+          })
+      )
+    );
+    return;
+  }
+
+  if (SHELL_URLS.includes(url.pathname) || url.pathname.startsWith('/icons/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        const net = fetch(request)
+          .then((res) => {
+            if (res.ok) {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
+            }
+            return res;
+          })
+          .catch(() => cached);
+        return cached || net;
+      })
+    );
+  }
 });

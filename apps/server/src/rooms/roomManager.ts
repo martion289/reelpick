@@ -128,6 +128,12 @@ export class RoomManager {
     hostPlexToken?: string;
     hostUsername?: string;
   }): RoomInstance {
+    if (this.rooms.size >= 50) {
+      const err = new Error('Too many active picker sessions; try again shortly.');
+      (err as Error & { statusCode?: number }).statusCode = 429;
+      throw err;
+    }
+
     let displayCode: string;
     if (options.slug && options.slug.trim().length > 0) {
       displayCode = validateVanitySlug(options.slug);
@@ -327,6 +333,7 @@ export class RoomManager {
     entry.lastDisconnectedAtMs = Date.now();
 
     this.recomputeSwipeMatchProgress(room);
+    this.reevaluateActiveKnockout(room);
 
     this.broadcast(room, {
       type: 'room:participants',
@@ -417,7 +424,8 @@ export class RoomManager {
     const requiredIds = connectedIds.length > 0 ? connectedIds : [participantId];
 
     let matchedMedia: MediaSummary | null = null;
-    const isUnanimous = requiredIds.every((id) => likes.has(id));
+    const isUnanimous =
+      connectedIds.length >= 2 && requiredIds.every((id) => likes.has(id));
     if (isUnanimous && !sm.matchedRatingKeys.includes(ratingKey)) {
       sm.matchedRatingKeys.push(ratingKey);
       matchedMedia = media;
@@ -461,6 +469,63 @@ export class RoomManager {
       connectedIds.length > 0 &&
       connectedIds.every((id) => (sm.swipedByParticipant.get(id)?.size ?? 0) >= sm.deck.length);
     sm.status = everyoneFinished ? 'finished' : 'active';
+  }
+
+  private reevaluateActiveKnockout(room: RoomInstance): void {
+    const sm = room.swipeMatch;
+    const ko = sm?.knockout;
+    if (!sm || !ko || ko.champion || ko.currentMatchIndex >= ko.matchups.length) {
+      return;
+    }
+
+    const connectedIds = [...room.participants.values()]
+      .filter((p) => p.isConnected)
+      .map((p) => p.id);
+    if (connectedIds.length === 0) return;
+
+    const activeMatch = ko.matchups[ko.currentMatchIndex];
+    const leftKey = activeMatch.left.ratingKey;
+    const rightKey = activeMatch.right.ratingKey;
+
+    let leftVotes = 0;
+    let rightVotes = 0;
+    for (const id of connectedIds) {
+      const vote = ko.votesByParticipantId[id];
+      if (vote === leftKey) leftVotes += 1;
+      else if (vote === rightKey) rightVotes += 1;
+    }
+
+    const totalVotes = leftVotes + rightVotes;
+    const majorityCount = Math.floor(connectedIds.length / 2) + 1;
+
+    let winnerKey: string | null = null;
+    if (
+      leftVotes >= majorityCount ||
+      (totalVotes >= connectedIds.length && leftVotes > rightVotes)
+    ) {
+      winnerKey = leftKey;
+    } else if (
+      rightVotes >= majorityCount ||
+      (totalVotes >= connectedIds.length && rightVotes > leftVotes)
+    ) {
+      winnerKey = rightKey;
+    }
+
+    if (winnerKey) {
+      const nextBracket = advanceKnockoutBracket(ko, winnerKey);
+      sm.knockout = {
+        ...nextBracket,
+        votesByParticipantId: {},
+        tied: false,
+        lastTieBreakMessage: null,
+        lastCoinFlip: null
+      };
+    } else {
+      sm.knockout = {
+        ...ko,
+        tied: totalVotes >= connectedIds.length && leftVotes === rightVotes
+      };
+    }
   }
 
   private getKnockoutCandidates(sm: SwipeMatchInternal): MediaSummary[] {
@@ -607,7 +672,7 @@ export class RoomManager {
   ): SwipeKnockoutState | null {
     const sm = room.swipeMatch;
     const ko = sm?.knockout;
-    if (!sm || !ko || ko.champion || ko.currentMatchIndex >= ko.matchups.length) {
+    if (!sm || !ko || !ko.tied || ko.champion || ko.currentMatchIndex >= ko.matchups.length) {
       return null;
     }
 
@@ -718,6 +783,7 @@ export class RoomManager {
     target.sockets.clear();
 
     this.recomputeSwipeMatchProgress(room);
+    this.reevaluateActiveKnockout(room);
 
     this.broadcast(room, {
       type: 'room:participants',

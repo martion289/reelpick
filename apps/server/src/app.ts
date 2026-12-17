@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
+import compress from '@fastify/compress';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
@@ -16,7 +17,7 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerPlexRoutes } from './routes/plex.js';
 import { registerRoomRoutes } from './routes/rooms.js';
-import { registerSetupRoutes } from './routes/setup.js';
+import { prunePendingSetups, registerSetupRoutes } from './routes/setup.js';
 import { registerWsRoutes } from './routes/ws.js';
 
 export interface BuildAppOptions {
@@ -91,7 +92,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltServ
   });
 
   await app.register(cookie);
-  await app.register(websocket);
+  await app.register(compress, { global: true, threshold: 1024 });
+  await app.register(websocket, {
+    options: {
+      maxPayload: 32 * 1024
+    }
+  });
   await app.register(rateLimit, {
     max: config.nodeEnv === 'test' ? 1000 : 240,
     timeWindow: '1 minute'
@@ -100,7 +106,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltServ
   // Security headers for web pages & API responses
   app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     reply.header(
       'Content-Security-Policy',
       [
@@ -142,18 +150,38 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltServ
   if (shouldServeStatic && fs.existsSync(webDistDir)) {
     await app.register(fastifyStatic, {
       root: webDistDir,
-      prefix: '/'
+      prefix: '/',
+      setHeaders: (res, filePath) => {
+        const normalized = filePath.replace(/\\/g, '/');
+        if (normalized.includes('/assets/')) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (
+          normalized.endsWith('/index.html') ||
+          normalized.endsWith('/sw.js') ||
+          normalized.endsWith('/manifest.json')
+        ) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      }
     });
 
     app.setNotFoundHandler(async (req, reply) => {
       if (req.url.startsWith('/api/') || req.url.startsWith('/ws')) {
         return reply.status(404).send({ error: 'Not found' });
       }
+      reply.header('Cache-Control', 'no-cache');
       return reply.sendFile('index.html');
     });
   }
 
+  const securityCleanupTimer = setInterval(() => {
+    pinLimiter.prune();
+    prunePendingSetups(ctx);
+  }, 60_000);
+  securityCleanupTimer.unref();
+
   app.addHook('onClose', async () => {
+    clearInterval(securityCleanupTimer);
     await roomManager.shutdown();
   });
 

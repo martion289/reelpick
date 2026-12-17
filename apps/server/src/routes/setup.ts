@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { HOST_COOKIE_NAME, signSessionToken } from '../auth/tokens.js';
+import { HOST_COOKIE_NAME, signSessionToken, validateHttpUrl } from '../auth/tokens.js';
 import {
   checkPlexAuthPin,
   createPlexAuthPin,
@@ -10,6 +10,21 @@ import {
   verifyPlexUserForServer
 } from '../plex/oauth.js';
 import { getHostAuthSession, type AppContext } from '../context.js';
+
+const PENDING_SETUP_TTL_MS = 10 * 60_000;
+
+export function prunePendingSetups(ctx: AppContext, now = Date.now()): void {
+  for (const [ticket, session] of ctx.pendingSetups.entries()) {
+    if (now - session.createdAtMs > PENDING_SETUP_TTL_MS) {
+      ctx.pendingSetups.delete(ticket);
+    }
+  }
+  while (ctx.pendingSetups.size > 20) {
+    const oldest = ctx.pendingSetups.keys().next().value;
+    if (!oldest) break;
+    ctx.pendingSetups.delete(oldest);
+  }
+}
 
 const DiscoverBody = z.object({
   setupTicket: z.string().min(1)
@@ -22,19 +37,33 @@ const CompleteSetupBody = z.object({
 });
 
 export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void {
-  app.get('/api/setup/status', async () => {
-    const owner = ctx.storage.getOwnerAuth(ctx.config.plexUrl);
-    const settings = ctx.storage.getSettings();
+  const setupRateLimit = {
+    rateLimit: {
+      max: ctx.config.nodeEnv === 'test' ? 1000 : 20,
+      timeWindow: '1 minute'
+    }
+  };
+
+  app.get('/api/setup/status', async (req) => {
     const configured = ctx.storage.isSetupComplete(ctx.config.plexUrl);
-    return {
-      configured,
-      serverName: owner?.serverName,
-      plexUrl: configured ? ctx.getPlexUrl() : undefined,
-      allowPlexFriends: settings.allowPlexFriends
-    };
+    if (!configured) {
+      return { configured: false };
+    }
+    const host = getHostAuthSession(req, ctx);
+    if (host?.role === 'admin') {
+      const owner = ctx.storage.getOwnerAuth(ctx.config.plexUrl);
+      const settings = ctx.storage.getSettings();
+      return {
+        configured: true,
+        serverName: owner?.serverName,
+        plexUrl: ctx.getPlexUrl(),
+        allowPlexFriends: settings.allowPlexFriends
+      };
+    }
+    return { configured: true };
   });
 
-  app.post('/api/setup/plex/pin', async (req, reply) => {
+  app.post('/api/setup/plex/pin', { config: setupRateLimit }, async (req, reply) => {
     if (ctx.storage.isSetupComplete(ctx.config.plexUrl)) {
       return reply.status(409).send({ error: 'Setup is already complete' });
     }
@@ -46,7 +75,8 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
           req,
           ctx.config.isHttps,
           returnPath,
-          'setupPin'
+          'setupPin',
+          ctx.config.publicUrl
         )
       });
     } catch (err) {
@@ -89,6 +119,7 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
         thumb?: string;
       };
 
+      prunePendingSetups(ctx);
       const setupTicket = crypto.randomBytes(24).toString('base64url');
       ctx.pendingSetups.set(setupTicket, {
         plexToken: check.authToken,
@@ -118,7 +149,14 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
     }
   });
 
-  app.post('/api/setup/plex/servers', async (req, reply) => {
+  app.post('/api/setup/plex/servers', { config: setupRateLimit }, async (req, reply) => {
+    if (ctx.storage.isSetupComplete(ctx.config.plexUrl)) {
+      const host = getHostAuthSession(req, ctx);
+      if (host?.role !== 'admin') {
+        return reply.status(409).send({ error: 'Setup is already complete' });
+      }
+    }
+    prunePendingSetups(ctx);
     const parsed = DiscoverBody.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Missing setupTicket' });
@@ -136,17 +174,23 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
     return { servers };
   });
 
-  app.post('/api/setup/complete', async (req, reply) => {
+  app.post('/api/setup/complete', { config: setupRateLimit }, async (req, reply) => {
     if (ctx.storage.isSetupComplete(ctx.config.plexUrl)) {
       const host = getHostAuthSession(req, ctx);
       if (host?.role !== 'admin') {
         return reply.status(409).send({ error: 'Setup is already complete' });
       }
     }
+    prunePendingSetups(ctx);
 
     const parsed = CompleteSetupBody.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid setup options' });
+    }
+
+    const cleanUrl = validateHttpUrl(parsed.data.plexUrl);
+    if (!cleanUrl) {
+      return reply.status(400).send({ error: 'Media server URL must use http:// or https://' });
     }
 
     const pending = ctx.pendingSetups.get(parsed.data.setupTicket);
@@ -157,13 +201,12 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
     try {
       const verified = await verifyPlexUserForServer({
         token: pending.plexToken,
-        plexUrl: parsed.data.plexUrl,
+        plexUrl: cleanUrl,
         clientId: ctx.config.clientIdentifier,
         allowFriends: false,
         fetchFn: ctx.fetchFn
       });
 
-      const cleanUrl = parsed.data.plexUrl.replace(/\/+$/, '');
       ctx.storage.setOwnerAuth({
         plexToken: pending.plexToken,
         plexUserId: verified.plexUserId,

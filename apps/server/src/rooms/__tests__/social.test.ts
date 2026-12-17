@@ -200,6 +200,8 @@ describe('RoomManager Picker Sessions (Swipe Match, 1v1 Knockout, Slugs, Kick)',
       const afterP1 = rm.voteSwipeKnockout(room, 'host-1', matchup.left.ratingKey);
       expect(afterP1?.tied).toBe(false);
       expect(afterP1?.champion).toBeNull();
+      // Cannot run tie-breaker when matchup is not currently tied
+      expect(rm.resolveSwipeKnockoutTie(room, 'Ryan', 'coinflip')).toBeNull();
 
       const afterTie = rm.voteSwipeKnockout(room, 'guest-1', matchup.right.ratingKey);
       expect(afterTie?.tied).toBe(true);
@@ -219,6 +221,56 @@ describe('RoomManager Picker Sessions (Swipe Match, 1v1 Knockout, Slugs, Kick)',
       rm.voteSwipeKnockout(room, 'host-1', m2.left.ratingKey);
       const agreed = rm.voteSwipeKnockout(room, 'guest-1', m2.left.ratingKey);
       expect(agreed?.champion?.ratingKey).toBe(m2.left.ratingKey);
+    } finally {
+      await rm.shutdown();
+    }
+  });
+
+  it('prevents premature 1-player unanimous matches and re-evaluates knockout if a voter disconnects', async () => {
+    const { client, fetchFn } = createMockPlex();
+    const rm = new RoomManager({
+      getPlexClient: () => client,
+      getPlexUrl: () => 'http://127.0.0.1:32400',
+      clientIdentifier: 'test',
+      fetchFn
+    });
+
+    try {
+      const room = rm.createRoom({ name: 'Solo Wait Test' });
+      const p1Sock = createMockSocket();
+      rm.attachSocket(room, { id: 'host-1', name: 'Ryan', role: 'host' }, p1Sock.ws);
+
+      await rm.startSwipeMatch(
+        room,
+        { libraryFilter: 'all', genre: null, unwatchedOnly: false, deckSize: 15 },
+        'Ryan'
+      );
+
+      // Only 1 connected participant: liking a card must NOT trigger a false unanimous match
+      const soloVote = rm.recordSwipeVote(room, 'host-1', '101', 'yes');
+      expect(soloVote.matchedMedia).toBeNull();
+      expect(room.swipeMatch?.matchedRatingKeys).toEqual([]);
+      expect(p1Sock.sent.some((e) => e.type === 'swipe:match')).toBe(false);
+
+      // Finish remaining cards for host, then partner 2 joins and votes -> becomes unanimous!
+      rm.recordSwipeVote(room, 'host-1', '102', 'yes');
+      rm.recordSwipeVote(room, 'host-1', '103', 'no');
+
+      const p2Sock = createMockSocket();
+      rm.attachSocket(room, { id: 'guest-1', name: 'Sam', role: 'guest' }, p2Sock.ws);
+      const partnerMatch = rm.recordSwipeVote(room, 'guest-1', '101', 'yes');
+      expect(partnerMatch.matchedMedia?.ratingKey).toBe('101');
+      rm.recordSwipeVote(room, 'guest-1', '102', 'yes');
+      rm.recordSwipeVote(room, 'guest-1', '103', 'no');
+
+      const ko = rm.startSwipeKnockout(room, 'Ryan');
+      const m = ko.matchups[0];
+      // Host votes; partner disconnects before voting -> remaining connected voter (host) becomes majority and resolves immediately
+      rm.voteSwipeKnockout(room, 'host-1', m.right.ratingKey);
+      expect(room.swipeMatch?.knockout?.champion).toBeNull();
+
+      rm.detachSocket(room, 'guest-1', p2Sock.ws);
+      expect(room.swipeMatch?.knockout?.champion?.ratingKey).toBe(m.right.ratingKey);
     } finally {
       await rm.shutdown();
     }

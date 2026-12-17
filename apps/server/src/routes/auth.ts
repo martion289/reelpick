@@ -30,25 +30,37 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
     return { authenticated: true, user };
   });
 
-  app.post('/api/auth/plex/pin', async (req, reply) => {
-    try {
-      const body = req.body as { returnPath?: unknown } | undefined;
-      const returnPath = typeof body?.returnPath === 'string' ? body.returnPath : undefined;
-      const pin = await createPlexAuthPin(ctx.config.clientIdentifier, ctx.fetchFn, {
-        buildForwardUrl: createRequestForwardUrlBuilder(
-          req,
-          ctx.config.isHttps,
-          returnPath,
-          'authPin'
-        )
-      });
-      return pin;
-    } catch (err) {
-      return reply.status(502).send({
-        error: err instanceof Error ? err.message : 'Failed to initiate account sign-in'
-      });
+  app.post(
+    '/api/auth/plex/pin',
+    {
+      config: {
+        rateLimit: {
+          max: ctx.config.nodeEnv === 'test' ? 1000 : 25,
+          timeWindow: '1 minute'
+        }
+      }
+    },
+    async (req, reply) => {
+      try {
+        const body = req.body as { returnPath?: unknown } | undefined;
+        const returnPath = typeof body?.returnPath === 'string' ? body.returnPath : undefined;
+        const pin = await createPlexAuthPin(ctx.config.clientIdentifier, ctx.fetchFn, {
+          buildForwardUrl: createRequestForwardUrlBuilder(
+            req,
+            ctx.config.isHttps,
+            returnPath,
+            'authPin',
+            ctx.config.publicUrl
+          )
+        });
+        return pin;
+      } catch (err) {
+        return reply.status(502).send({
+          error: err instanceof Error ? err.message : 'Failed to initiate account sign-in'
+        });
+      }
     }
-  });
+  );
 
   app.get<{ Params: { id: string } }>('/api/auth/plex/pin/:id', async (req, reply) => {
     const pinId = Number(req.params.id);

@@ -194,6 +194,55 @@ export function shuffleCopy<T>(items: T[]): T[] {
   return copy;
 }
 
+interface ArtworkCacheEntry {
+  contentType: string;
+  buffer: Buffer;
+  expiresAt: number;
+}
+
+interface MetaCacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+interface FetchScopedCaches {
+  libraries: Map<string, MetaCacheEntry<PlexLibrarySection[]>>;
+  sectionGenres: Map<string, MetaCacheEntry<Array<{ key: string; title: string }>>>;
+  collections: Map<string, MetaCacheEntry<Array<{ ratingKey: string; title: string }>>>;
+  artwork: Map<string, ArtworkCacheEntry>;
+  artworkBytes: number;
+}
+
+const META_CACHE_TTL_MS = 5 * 60_000;
+const ARTWORK_CACHE_TTL_MS = 30 * 60_000;
+const ARTWORK_CACHE_MAX_ENTRIES = 120;
+const ARTWORK_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+
+const cachesByFetch = new WeakMap<typeof fetch, FetchScopedCaches>();
+
+function getScopedCaches(fetchFn: typeof fetch): FetchScopedCaches {
+  let caches = cachesByFetch.get(fetchFn);
+  if (!caches) {
+    caches = {
+      libraries: new Map(),
+      sectionGenres: new Map(),
+      collections: new Map(),
+      artwork: new Map(),
+      artworkBytes: 0
+    };
+    cachesByFetch.set(fetchFn, caches);
+  }
+  return caches;
+}
+
+function withTimeoutSignal(init: RequestInit, timeoutMs: number): AbortSignal | undefined {
+  if (init.signal) return init.signal;
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  return undefined;
+}
+
 export interface PlexClientOptions {
   baseUrl: string;
   token: string;
@@ -220,16 +269,21 @@ export class PlexClient {
       'X-Plex-Token': this.token,
       'X-Plex-Client-Identifier': this.clientId,
       'X-Plex-Product': 'ReelPick',
-      'X-Plex-Version': '3.0.0',
+      'X-Plex-Version': '3.0.1',
       'X-Plex-Platform': 'Web',
       ...extra
     };
   }
 
-  async requestJson<T>(pathAndQuery: string, init: RequestInit = {}): Promise<T> {
+  async requestJson<T>(
+    pathAndQuery: string,
+    init: RequestInit = {},
+    timeoutMs = 10_000
+  ): Promise<T> {
     const url = `${this.baseUrl}${pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`}`;
     const res = await this.fetchFn(url, {
       ...init,
+      signal: withTimeoutSignal(init, timeoutMs),
       headers: {
         ...this.headers(),
         ...(init.headers as Record<string, string> | undefined)
@@ -244,10 +298,15 @@ export class PlexClient {
     return (await res.json()) as T;
   }
 
-  async requestRaw(pathAndQuery: string, init: RequestInit = {}): Promise<Response> {
+  async requestRaw(
+    pathAndQuery: string,
+    init: RequestInit = {},
+    timeoutMs = 10_000
+  ): Promise<Response> {
     const url = `${this.baseUrl}${pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`}`;
     return this.fetchFn(url, {
       ...init,
+      signal: withTimeoutSignal(init, timeoutMs),
       headers: {
         ...this.headers(),
         ...(init.headers as Record<string, string> | undefined)
@@ -259,7 +318,7 @@ export class PlexClient {
     try {
       const json = await this.requestJson<{
         MediaContainer?: { machineIdentifier?: string; version?: string };
-      }>('/identity');
+      }>('/identity', {}, 3000);
       return {
         ok: true,
         machineIdentifier: json.MediaContainer?.machineIdentifier,
@@ -271,19 +330,59 @@ export class PlexClient {
   }
 
   async getLibraries(): Promise<PlexLibrarySection[]> {
+    const caches = getScopedCaches(this.fetchFn);
+    const cacheKey = `${this.baseUrl}|${this.token}`;
+    const now = Date.now();
+    const cached = caches.libraries.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+
     const json = await this.requestJson<{
       MediaContainer?: {
         Directory?: Array<{ key: string; title: string; type: string }>;
       };
     }>('/library/sections');
 
-    return asArray(json.MediaContainer?.Directory)
+    const sections = asArray(json.MediaContainer?.Directory)
       .filter((d) => d.type === 'movie' || d.type === 'show')
       .map((d) => ({
         key: String(d.key),
         title: d.title,
         type: d.type as 'movie' | 'show'
       }));
+
+    if (caches.libraries.size >= 100) caches.libraries.clear();
+    caches.libraries.set(cacheKey, { value: sections, expiresAt: now + META_CACHE_TTL_MS });
+    return sections;
+  }
+
+  private async getSectionGenresDirect(
+    sectionKey: string
+  ): Promise<Array<{ key: string; title: string }>> {
+    const caches = getScopedCaches(this.fetchFn);
+    const cacheKey = `${this.baseUrl}|${this.token}|sec:${sectionKey}`;
+    const now = Date.now();
+    const cached = caches.sectionGenres.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+
+    const json = await this.requestJson<{
+      MediaContainer?: {
+        Directory?: Array<{ key: string; title: string }>;
+      };
+    }>(`/library/sections/${encodeURIComponent(sectionKey)}/genre`).catch(() => ({
+      MediaContainer: { Directory: [] }
+    }));
+
+    const items = asArray<{ key: string; title: string }>(json.MediaContainer?.Directory)
+      .filter((g) => Boolean(g.title))
+      .map((g) => ({ key: String(g.key), title: g.title }));
+
+    if (caches.sectionGenres.size >= 200) caches.sectionGenres.clear();
+    caches.sectionGenres.set(cacheKey, { value: items, expiresAt: now + META_CACHE_TTL_MS });
+    return items;
   }
 
   async getGenres(libraryFilter = 'movie'): Promise<PlexGenre[]> {
@@ -294,23 +393,21 @@ export class PlexClient {
       return s.key === libraryFilter;
     });
 
-    const genreMap = new Map<string, PlexGenre>();
-    for (const sec of targetSections) {
-      const json = await this.requestJson<{
-        MediaContainer?: {
-          Directory?: Array<{ key: string; title: string }>;
-        };
-      }>(`/library/sections/${encodeURIComponent(sec.key)}/genre`).catch(() => ({
-        MediaContainer: { Directory: [] }
-      }));
+    const sectionLists = await Promise.all(
+      targetSections.map(async (sec) => ({
+        secKey: sec.key,
+        genres: await this.getSectionGenresDirect(sec.key)
+      }))
+    );
 
-      for (const g of asArray<{ key: string; title: string }>(json.MediaContainer?.Directory)) {
-        if (!g.title) continue;
+    const genreMap = new Map<string, PlexGenre>();
+    for (const { secKey, genres } of sectionLists) {
+      for (const g of genres) {
         const existing: PlexGenre = genreMap.get(g.title) ?? {
           title: g.title,
           keysBySection: {}
         };
-        existing.keysBySection[sec.key] = String(g.key);
+        existing.keysBySection[secKey] = g.key;
         genreMap.set(g.title, existing);
       }
     }
@@ -381,65 +478,98 @@ export class PlexClient {
       return matcher.textRegex.test(haystack);
     };
 
-    const collectPass = async (unwatchedOnly: boolean) => {
-      for (const sec of targetSections) {
-        // 1. Collections matching the season (always relevant, fallback even if watched filter is on unless unwatchedOnly pass excludes watched via section query)
-        const colsJson = await this.requestJson<{
-          MediaContainer?: {
-            Metadata?: Array<{ ratingKey?: string | number; title?: string }>;
-          };
-        }>(`/library/sections/${encodeURIComponent(sec.key)}/collections`).catch(
-          (): {
+    // Pre-fetch matching collections and matching genre keys once across all target sections
+    const caches = getScopedCaches(this.fetchFn);
+    const matchingGenreKeysBySec = new Map<string, string[]>();
+
+    await Promise.all(
+      targetSections.map(async (sec) => {
+        const colCacheKey = `${this.baseUrl}|${this.token}|col:${sec.key}`;
+        const now = Date.now();
+        let cols = caches.collections.get(colCacheKey);
+        if (!cols || cols.expiresAt <= now) {
+          const colsJson = await this.requestJson<{
             MediaContainer?: {
               Metadata?: Array<{ ratingKey?: string | number; title?: string }>;
             };
-          } => ({ MediaContainer: { Metadata: [] } })
-        );
-
-        const matchingCols = asArray<{ ratingKey?: string | number; title?: string }>(
-          colsJson.MediaContainer?.Metadata
-        ).filter((col) => col.title && col.ratingKey && matcher.collectionRegex.test(col.title));
-        for (const col of matchingCols) {
-          const childrenJson = await this.requestJson<{
-            MediaContainer?: { Metadata?: RawPlexMetadata[] };
-          }>(`/library/collections/${encodeURIComponent(String(col.ratingKey))}/children`).catch(
-            (): { MediaContainer?: { Metadata?: RawPlexMetadata[] } } => ({
-              MediaContainer: { Metadata: [] }
-            })
+          }>(`/library/sections/${encodeURIComponent(sec.key)}/collections`).catch(
+            (): {
+              MediaContainer?: {
+                Metadata?: Array<{ ratingKey?: string | number; title?: string }>;
+              };
+            } => ({ MediaContainer: { Metadata: [] } })
           );
-          const items = asArray<RawPlexMetadata>(childrenJson.MediaContainer?.Metadata)
-            .map(normalizeSummary)
-            .filter((item) => item.type === sec.type);
+          const parsedCols = asArray<{ ratingKey?: string | number; title?: string }>(
+            colsJson.MediaContainer?.Metadata
+          )
+            .filter((col): col is { ratingKey: string | number; title: string } =>
+              Boolean(col.title && col.ratingKey)
+            )
+            .map((col) => ({ ratingKey: String(col.ratingKey), title: col.title }));
+          if (caches.collections.size >= 200) caches.collections.clear();
+          cols = { value: parsedCols, expiresAt: now + META_CACHE_TTL_MS };
+          caches.collections.set(colCacheKey, cols);
+        }
+
+        const matchingCols = cols.value.filter((col) => matcher.collectionRegex.test(col.title));
+        const colChildren = await Promise.all(
+          matchingCols.map(async (col) => {
+            const childrenJson = await this.requestJson<{
+              MediaContainer?: { Metadata?: RawPlexMetadata[] };
+            }>(`/library/collections/${encodeURIComponent(col.ratingKey)}/children`).catch(
+              (): { MediaContainer?: { Metadata?: RawPlexMetadata[] } } => ({
+                MediaContainer: { Metadata: [] }
+              })
+            );
+            return asArray<RawPlexMetadata>(childrenJson.MediaContainer?.Metadata)
+              .map(normalizeSummary)
+              .filter((item) => item.type === sec.type);
+          })
+        );
+        for (const items of colChildren) {
           addUnique(items);
         }
 
-        // 2. Direct library genre matches (e.g. Holiday, Horror, Romance)
         if (matcher.genreNames.length > 0) {
-          const secGenres = await this.getGenres(sec.key).catch(() => [] as PlexGenre[]);
-          for (const g of secGenres) {
-            if (!matcher.genreNames.includes(g.title.trim().toLowerCase())) continue;
-            const genreKey = g.keysBySection[sec.key];
-            if (!genreKey) continue;
-            const genreRes = await this.getSectionItems(sec.key, {
-              start: 0,
-              size: 120,
-              sort: 'audienceRating:desc',
-              genreKey,
-              unwatchedOnly
-            }).catch(() => ({ items: [] as MediaSummary[], totalSize: 0 }));
-            addUnique(genreRes.items);
-          }
+          const secGenres = await this.getSectionGenresDirect(sec.key).catch(() => []);
+          const keys = secGenres
+            .filter((g) => matcher.genreNames.includes(g.title.trim().toLowerCase()))
+            .map((g) => g.key);
+          matchingGenreKeysBySec.set(sec.key, keys);
         }
+      })
+    );
 
-        // 3. Scan top library entries by title / synopsis / classics
-        const scanned = await this.getSectionItems(sec.key, {
-          start: 0,
-          size: 400,
-          sort: 'audienceRating:desc',
-          unwatchedOnly
-        }).catch(() => ({ items: [] as MediaSummary[], totalSize: 0 }));
-        addUnique(scanned.items.filter(matchesItem));
-      }
+    const collectPass = async (unwatchedOnly: boolean) => {
+      await Promise.all(
+        targetSections.map(async (sec) => {
+          const genreKeys = matchingGenreKeysBySec.get(sec.key) ?? [];
+          const [genreBatches, scanned] = await Promise.all([
+            Promise.all(
+              genreKeys.map((genreKey) =>
+                this.getSectionItems(sec.key, {
+                  start: 0,
+                  size: 120,
+                  sort: 'audienceRating:desc',
+                  genreKey,
+                  unwatchedOnly
+                }).catch(() => ({ items: [] as MediaSummary[], totalSize: 0 }))
+              )
+            ),
+            this.getSectionItems(sec.key, {
+              start: 0,
+              size: 400,
+              sort: 'audienceRating:desc',
+              unwatchedOnly
+            }).catch(() => ({ items: [] as MediaSummary[], totalSize: 0 }))
+          ]);
+
+          for (const batch of genreBatches) {
+            addUnique(batch.items);
+          }
+          addUnique(scanned.items.filter(matchesItem));
+        })
+      );
     };
 
     await collectPass(opts.unwatchedOnly);
@@ -722,6 +852,22 @@ export class PlexClient {
     height = 750
   ): Promise<{ contentType: string; buffer: Buffer } | null> {
     if (!plexPath.startsWith('/')) return null;
+
+    const caches = getScopedCaches(this.fetchFn);
+    const cacheKey = `${this.baseUrl}|${plexPath}|${width}x${height}`;
+    const now = Date.now();
+    const cached = caches.artwork.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        // Refresh LRU recency
+        caches.artwork.delete(cacheKey);
+        caches.artwork.set(cacheKey, cached);
+        return { contentType: cached.contentType, buffer: cached.buffer };
+      }
+      caches.artwork.delete(cacheKey);
+      caches.artworkBytes = Math.max(0, caches.artworkBytes - cached.buffer.byteLength);
+    }
+
     const params = new URLSearchParams({
       url: plexPath,
       width: String(width),
@@ -729,10 +875,34 @@ export class PlexClient {
       minSize: '1',
       upscale: '1'
     });
-    const res = await this.requestRaw(`/photo/:/transcode?${params.toString()}`);
+    const res = await this.requestRaw(`/photo/:/transcode?${params.toString()}`, {}, 10_000);
     if (!res.ok) return null;
     const contentType = res.headers.get('content-type') || 'image/jpeg';
     const arr = await res.arrayBuffer();
-    return { contentType, buffer: Buffer.from(arr) };
+    const buffer = Buffer.from(arr);
+
+    if (buffer.byteLength <= 2 * 1024 * 1024) {
+      while (
+        caches.artwork.size >= ARTWORK_CACHE_MAX_ENTRIES ||
+        (caches.artworkBytes + buffer.byteLength > ARTWORK_CACHE_MAX_BYTES &&
+          caches.artwork.size > 0)
+      ) {
+        const oldestKey = caches.artwork.keys().next().value;
+        if (!oldestKey) break;
+        const oldest = caches.artwork.get(oldestKey);
+        caches.artwork.delete(oldestKey);
+        if (oldest) {
+          caches.artworkBytes = Math.max(0, caches.artworkBytes - oldest.buffer.byteLength);
+        }
+      }
+      caches.artwork.set(cacheKey, {
+        contentType,
+        buffer,
+        expiresAt: now + ARTWORK_CACHE_TTL_MS
+      });
+      caches.artworkBytes += buffer.byteLength;
+    }
+
+    return { contentType, buffer };
   }
 }

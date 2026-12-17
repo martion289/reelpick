@@ -5,6 +5,20 @@ export const HOST_COOKIE_NAME = 'rp_host';
 export const LEGACY_HOST_COOKIE_NAME = 'wt_host';
 export const GUEST_COOKIE_NAME = 'rp_guest';
 
+/** Validate an HTTP/HTTPS URL with no embedded userinfo credentials. */
+export function validateHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || !parsed.hostname) return null;
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
 export interface HostSessionPayload {
   kind: 'host';
   role: UserRole;
@@ -81,10 +95,10 @@ export function verifyPin(pin: string, storedHash: string): boolean {
 export function isAllowedWsOrigin(
   originHeader: string | undefined,
   publicUrl: string,
-  hostHeader: string | undefined
+  hostHeader: string | undefined,
+  requireOrigin = false
 ): boolean {
-  // Non-browser WS clients or tests may omit Origin
-  if (!originHeader) return true;
+  if (!originHeader) return !requireOrigin;
 
   let originUrl: URL;
   try {
@@ -136,7 +150,27 @@ export class PinRateLimiter {
     return entry.count >= this.maxAttempts;
   }
 
+  prune(now = Date.now()): void {
+    for (const [k, entry] of this.attempts.entries()) {
+      if (now >= entry.resetAt) {
+        this.attempts.delete(k);
+      }
+    }
+    if (this.attempts.size > 2000) {
+      const excess = this.attempts.size - 2000;
+      let removed = 0;
+      for (const k of this.attempts.keys()) {
+        this.attempts.delete(k);
+        removed += 1;
+        if (removed >= excess) break;
+      }
+    }
+  }
+
   recordFailure(ip: string, roomCode: string, now = Date.now()): void {
+    if (this.attempts.size > 200) {
+      this.prune(now);
+    }
     const k = this.key(ip, roomCode);
     const existing = this.attempts.get(k);
     if (!existing || now >= existing.resetAt) {

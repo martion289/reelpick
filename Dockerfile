@@ -2,12 +2,12 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 
-COPY package.json tsconfig.base.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/tsconfig.json packages/shared/
 COPY apps/server/package.json apps/server/tsconfig.json apps/server/
 COPY apps/web/package.json apps/web/tsconfig.json apps/web/
 
-RUN npm install
+RUN npm ci --no-audit --no-fund
 
 COPY packages/shared/src packages/shared/src
 COPY apps/server/src apps/server/src
@@ -27,11 +27,12 @@ ENV NODE_ENV=production
 ENV PORT=3000
 ENV DATA_DIR=/data
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
 
-RUN npm install --omit=dev --workspace=@reelpick/shared --workspace=@reelpick/server --include-workspace-root
+RUN npm ci --omit=dev --workspace=@reelpick/shared --workspace=@reelpick/server --include-workspace-root --no-audit --no-fund
 
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/server/dist apps/server/dist

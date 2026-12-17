@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { validateHttpUrl } from '../auth/tokens.js';
+import { PlexClient } from '../plex/client.js';
 import { getHostAuthSession, type AppContext } from '../context.js';
 
 const UpdateAdminSettingsBody = z.object({
@@ -46,11 +48,36 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     }
 
     if (parsed.data.plexUrl) {
+      const cleanUrl = validateHttpUrl(parsed.data.plexUrl);
+      if (!cleanUrl) {
+        return reply.status(400).send({ error: 'Media server URL must use http:// or https://' });
+      }
       const owner = ctx.storage.getOwnerAuth(ctx.config.plexUrl);
-      if (owner) {
+      if (owner && cleanUrl !== ctx.getPlexUrl()) {
+        const probe = new PlexClient({
+          baseUrl: cleanUrl,
+          token: owner.plexToken,
+          clientId: ctx.config.clientIdentifier,
+          fetchFn: ctx.fetchFn
+        });
+        const health = await probe.checkHealth();
+        if (!health.ok) {
+          return reply.status(400).send({
+            error: 'Could not reach a media server at that URL'
+          });
+        }
+        if (
+          owner.serverMachineId &&
+          health.machineIdentifier &&
+          health.machineIdentifier !== owner.serverMachineId
+        ) {
+          return reply.status(400).send({
+            error: 'Target URL belongs to a different media server identity'
+          });
+        }
         ctx.storage.setOwnerAuth({
           ...owner,
-          plexUrl: parsed.data.plexUrl.replace(/\/+$/, ''),
+          plexUrl: cleanUrl,
           updatedAtMs: Date.now()
         });
         ctx.refreshPlexClient();

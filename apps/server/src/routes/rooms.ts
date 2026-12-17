@@ -24,7 +24,17 @@ const JoinRoomBody = z.object({
 });
 
 export function registerRoomRoutes(app: FastifyInstance, ctx: AppContext): void {
-  app.post('/api/rooms', async (req, reply) => {
+  app.post(
+    '/api/rooms',
+    {
+      config: {
+        rateLimit: {
+          max: ctx.config.nodeEnv === 'test' ? 1000 : 30,
+          timeWindow: '1 minute'
+        }
+      }
+    },
+    async (req, reply) => {
     const host = getHostAuthSession(req, ctx);
     if (!host) {
       const guest = getGuestSession(req, ctx);
@@ -202,8 +212,12 @@ export function registerRoomRoutes(app: FastifyInstance, ctx: AppContext): void 
       return reply.status(404).send({ error: 'Artwork not found' });
     }
 
+    const isVersionedThumb = /\/(?:thumb|art)\/\d+/.test(artPath);
     reply.header('Content-Type', img.contentType);
-    reply.header('Cache-Control', 'private, max-age=3600');
+    reply.header(
+      'Cache-Control',
+      isVersionedThumb ? 'private, max-age=86400, immutable' : 'private, max-age=3600'
+    );
     return reply.send(img.buffer);
   });
 }

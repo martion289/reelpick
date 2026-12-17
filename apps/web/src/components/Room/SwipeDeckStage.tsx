@@ -200,6 +200,7 @@ export function SwipeDeckStage({
   const samplesRef = useRef<PointerSample[]>([]);
   const exitingRef = useRef<ExitAnimationState | null>(null);
   const exitTimerRef = useRef<number | null>(null);
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
 
   const clearExitTimer = useCallback(() => {
     if (exitTimerRef.current !== null) {
@@ -242,12 +243,17 @@ export function SwipeDeckStage({
     swipedCount + cardsRemaining.filter((c) => pendingSet.has(c.ratingKey)).length
   );
 
-  // Preload upcoming posters for zero-flash advancement
+  // Preload upcoming posters once per URL for zero-flash advancement
   useEffect(() => {
     if (!active || visibleRemaining.length <= 1) return;
     for (const card of visibleRemaining.slice(1, 5)) {
       const url = resolveCardArtworkUrl(card.thumb, roomCode, 680, 1020);
-      if (url) {
+      if (url && !preloadedUrlsRef.current.has(url)) {
+        preloadedUrlsRef.current.add(url);
+        if (preloadedUrlsRef.current.size > 150) {
+          preloadedUrlsRef.current.clear();
+          preloadedUrlsRef.current.add(url);
+        }
         const img = new Image();
         img.src = url;
       }

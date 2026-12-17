@@ -48,6 +48,12 @@ export class StateStorage {
   private readonly filePath: string;
   private readonly key: Buffer;
   private cache: PersistedEnvelope;
+  private ownerCache: {
+    fallbackUrl: string;
+    resolved: boolean;
+    value: StoredOwnerAuth | null;
+  } | null = null;
+  private readonly friendCache = new Map<number, StoredFriendAuth | null>();
 
   constructor(dataDir: string, appSecret: string) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -105,39 +111,59 @@ export class StateStorage {
   }
 
   getOwnerAuth(fallbackPlexUrl = ''): StoredOwnerAuth | null {
+    if (this.ownerCache && this.ownerCache.resolved && this.ownerCache.fallbackUrl === fallbackPlexUrl) {
+      return this.ownerCache.value;
+    }
+
     const modern = this.decryptJson<StoredOwnerAuth>(this.cache.ownerAuthCipher);
     if (modern) {
-      return {
+      const value = {
         ...modern,
         plexUrl: modern.plexUrl || fallbackPlexUrl
       };
+      this.ownerCache = { fallbackUrl: fallbackPlexUrl, resolved: true, value };
+      return value;
     }
 
     // Seamless upgrade from v0.1 hostAuthCipher
     const legacy = this.decryptJson<Omit<StoredOwnerAuth, 'plexUrl'> & { plexUrl?: string }>(
       this.cache.hostAuthCipher
     );
-    if (!legacy) return null;
-    return {
+    if (!legacy) {
+      this.ownerCache = { fallbackUrl: fallbackPlexUrl, resolved: true, value: null };
+      return null;
+    }
+    const value = {
       ...legacy,
       plexUrl: legacy.plexUrl || fallbackPlexUrl
     };
+    this.ownerCache = { fallbackUrl: fallbackPlexUrl, resolved: true, value };
+    return value;
   }
 
   setOwnerAuth(auth: StoredOwnerAuth): void {
     this.cache.ownerAuthCipher = this.encryptJson(auth);
     delete this.cache.hostAuthCipher;
+    this.ownerCache = null;
     this.writeToDisk();
   }
 
   clearOwnerAuth(): void {
     delete this.cache.ownerAuthCipher;
     delete this.cache.hostAuthCipher;
+    this.ownerCache = null;
     this.writeToDisk();
   }
 
   getFriendAuth(plexUserId: number): StoredFriendAuth | null {
-    return this.decryptJson<StoredFriendAuth>(this.cache.friendAuthCiphers?.[String(plexUserId)]);
+    if (this.friendCache.has(plexUserId)) {
+      return this.friendCache.get(plexUserId) ?? null;
+    }
+    const value = this.decryptJson<StoredFriendAuth>(
+      this.cache.friendAuthCiphers?.[String(plexUserId)]
+    );
+    this.friendCache.set(plexUserId, value);
+    return value;
   }
 
   setFriendAuth(auth: StoredFriendAuth): void {
@@ -145,6 +171,7 @@ export class StateStorage {
       this.cache.friendAuthCiphers = {};
     }
     this.cache.friendAuthCiphers[String(auth.plexUserId)] = this.encryptJson(auth);
+    this.friendCache.set(auth.plexUserId, auth);
     this.writeToDisk();
   }
 

@@ -9,7 +9,14 @@ export function registerWsRoutes(app: FastifyInstance, ctx: AppContext): void {
     '/ws',
     { websocket: true },
     (socket: WebSocket, req) => {
-      if (!isAllowedWsOrigin(req.headers.origin, ctx.config.publicUrl, req.headers.host)) {
+      if (
+        !isAllowedWsOrigin(
+          req.headers.origin,
+          ctx.config.publicUrl,
+          req.headers.host,
+          ctx.config.nodeEnv === 'production'
+        )
+      ) {
         socket.close(4003, 'Untrusted WebSocket origin');
         return;
       }
@@ -34,6 +41,29 @@ export function registerWsRoutes(app: FastifyInstance, ctx: AppContext): void {
 
       ctx.roomManager.attachSocket(room, participant, socket);
 
+      // 25s ping/pong watchdog to keep Cloudflare Tunnel alive and reap dead tabs
+      let missedPongs = 0;
+      socket.on('pong', () => {
+        missedPongs = 0;
+      });
+      const heartbeatTimer = setInterval(() => {
+        if (socket.readyState !== 1) return;
+        missedPongs += 1;
+        if (missedPongs > 2) {
+          socket.terminate();
+          return;
+        }
+        try {
+          socket.ping();
+        } catch {
+          socket.terminate();
+        }
+      }, 25_000);
+      heartbeatTimer.unref();
+
+      // Per-socket sliding-window message throttle (max 30 actions per 5s)
+      const msgTimestamps: number[] = [];
+
       const sendError = (errCode: string, message: string) => {
         const evt: ServerEvent = { type: 'error', code: errCode, message };
         ctx.roomManager.sendToSocket(socket, evt);
@@ -43,6 +73,16 @@ export function registerWsRoutes(app: FastifyInstance, ctx: AppContext): void {
         ctx.roomManager.getParticipantRole(room, participant.id, participant.role);
 
       socket.on('message', async (rawData: Buffer | string) => {
+        const now = Date.now();
+        while (msgTimestamps.length > 0 && now - msgTimestamps[0] > 5000) {
+          msgTimestamps.shift();
+        }
+        if (msgTimestamps.length >= 30) {
+          sendError('RATE_LIMITED', 'Too many actions — slow down a moment.');
+          return;
+        }
+        msgTimestamps.push(now);
+
         let parsedJson: unknown;
         try {
           const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
@@ -136,6 +176,7 @@ export function registerWsRoutes(app: FastifyInstance, ctx: AppContext): void {
       });
 
       socket.on('close', () => {
+        clearInterval(heartbeatTimer);
         ctx.roomManager.detachSocket(room, participant.id, socket);
       });
     }

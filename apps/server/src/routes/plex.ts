@@ -98,8 +98,12 @@ export function registerPlexRoutes(app: FastifyInstance, ctx: AppContext): void 
       const img = await plex.fetchArtwork(artPath, w, h);
       if (!img) return reply.status(404).send({ error: 'Artwork not found' });
 
+      const isVersionedThumb = /\/(?:thumb|art)\/\d+/.test(artPath);
       reply.header('Content-Type', img.contentType);
-      reply.header('Cache-Control', 'private, max-age=3600');
+      reply.header(
+        'Cache-Control',
+        isVersionedThumb ? 'private, max-age=86400, immutable' : 'private, max-age=3600'
+      );
       return reply.send(img.buffer);
     }
   );

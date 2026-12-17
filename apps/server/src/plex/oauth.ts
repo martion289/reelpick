@@ -27,7 +27,7 @@ function plexHeaders(clientId: string, token?: string): Record<string, string> {
     Accept: 'application/json',
     'X-Plex-Client-Identifier': clientId,
     'X-Plex-Product': 'ReelPick',
-    'X-Plex-Version': '3.0.0',
+    'X-Plex-Version': '3.0.1',
     'X-Plex-Platform': 'Web',
     'X-Plex-Device': 'ReelPick Server'
   };
@@ -56,6 +56,7 @@ function firstHeaderValue(value: string | string[] | undefined): string | undefi
 }
 
 export interface BuildSameOriginForwardUrlParams {
+  publicUrl?: string;
   protocol?: string;
   forwardedProto?: string;
   host?: string;
@@ -67,28 +68,44 @@ export interface BuildSameOriginForwardUrlParams {
 }
 
 /**
- * Construct a strict same-origin `forwardUrl` for Plex OAuth PIN completion,
- * appending `?authPin=<id>` (or `?setupPin=<id>`) while stripping stale params.
+ * Construct a strict same-origin `forwardUrl` for OAuth PIN completion,
+ * pinning to `publicUrl` when configured and appending `?authPin=<id>` (or `?setupPin=<id>`).
  */
 export function buildSameOriginForwardUrl(
   params: BuildSameOriginForwardUrlParams
 ): string | undefined {
-  const rawHost = firstHeaderValue(params.forwardedHost) ?? firstHeaderValue(params.host);
-  if (!rawHost || /[\s/\\@?#]/.test(rawHost)) {
-    return undefined;
+  let origin: string | undefined;
+
+  if (params.publicUrl) {
+    try {
+      const pub = new URL(params.publicUrl);
+      if ((pub.protocol === 'http:' || pub.protocol === 'https:') && pub.hostname) {
+        origin = pub.origin;
+      }
+    } catch {
+      // Fall back to request headers if publicUrl is malformed
+    }
   }
 
-  const candidateProto =
-    firstHeaderValue(params.forwardedProto)?.toLowerCase() ??
-    params.protocol?.trim().toLowerCase();
-  const proto =
-    candidateProto === 'http' || candidateProto === 'https'
-      ? candidateProto
-      : params.fallbackIsHttps
-        ? 'https'
-        : 'http';
+  if (!origin) {
+    const rawHost = firstHeaderValue(params.forwardedHost) ?? firstHeaderValue(params.host);
+    if (!rawHost || /[\s/\\@?#]/.test(rawHost)) {
+      return undefined;
+    }
 
-  const origin = `${proto}://${rawHost}`;
+    const candidateProto =
+      firstHeaderValue(params.forwardedProto)?.toLowerCase() ??
+      params.protocol?.trim().toLowerCase();
+    const proto =
+      candidateProto === 'http' || candidateProto === 'https'
+        ? candidateProto
+        : params.fallbackIsHttps
+          ? 'https'
+          : 'http';
+
+    origin = `${proto}://${rawHost}`;
+  }
+
   try {
     const baseUrl = new URL(origin);
     if ((baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') || !baseUrl.hostname) {
@@ -114,10 +131,12 @@ export function createRequestForwardUrlBuilder(
   req: { protocol?: string; headers: Record<string, string | string[] | undefined> },
   fallbackIsHttps: boolean,
   returnPath: string | undefined,
-  pinParamName: 'authPin' | 'setupPin'
+  pinParamName: 'authPin' | 'setupPin',
+  publicUrl?: string
 ): (pinId: number) => string | undefined {
   return (pinId: number) =>
     buildSameOriginForwardUrl({
+      publicUrl,
       protocol: req.protocol,
       forwardedProto: firstHeaderValue(req.headers['x-forwarded-proto']),
       host: firstHeaderValue(req.headers.host),
@@ -136,12 +155,12 @@ export async function createPlexAuthPin(
 ): Promise<PlexPinCreated> {
   const res = await fetchFn('https://plex.tv/api/v2/pins?strong=true', {
     method: 'POST',
-    headers: plexHeaders(clientId)
+    headers: plexHeaders(clientId),
+    signal: AbortSignal.timeout(8000)
   });
 
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Failed to create Plex auth PIN (${res.status}): ${body}`);
+    throw new Error(`Failed to initiate account sign-in (${res.status})`);
   }
 
   const data = (await res.json()) as { id: number; code: string; expiresAt?: string };
@@ -171,12 +190,12 @@ export async function checkPlexAuthPin(
 ): Promise<PlexPinCheckResult> {
   const res = await fetchFn(`https://plex.tv/api/v2/pins/${pinId}`, {
     method: 'GET',
-    headers: plexHeaders(clientId)
+    headers: plexHeaders(clientId),
+    signal: AbortSignal.timeout(8000)
   });
 
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Failed to check Plex auth PIN (${res.status}): ${body}`);
+    throw new Error(`Failed to verify sign-in status (${res.status})`);
   }
 
   const data = (await res.json()) as { authToken?: string | null };
@@ -225,10 +244,11 @@ export async function discoverPlexServers(
   fetchFn: typeof fetch = fetch
 ): Promise<DiscoveredPlexServer[]> {
   const res = await fetchFn('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=0', {
-    headers: plexHeaders(clientId, token)
+    headers: plexHeaders(clientId, token),
+    signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) {
-    throw new Error(`Failed to discover Plex servers (${res.status})`);
+    throw new Error(`Failed to discover media servers (${res.status})`);
   }
 
   const resources = (await res.json()) as Array<{
@@ -284,7 +304,7 @@ export async function discoverPlexServers(
     });
 
     results.push({
-      name: srv.name || 'Plex Media Server',
+      name: srv.name || 'Media Server',
       machineIdentifier: machineId,
       owned: true,
       connections: probed
@@ -312,30 +332,32 @@ export async function verifyPlexUserForServer(options: {
   } = options;
   const normalizedPlexUrl = plexUrl.replace(/\/+$/, '');
 
-  // 1. Fetch server machineIdentifier from PMS
+  // 1. Fetch server machineIdentifier from media server
   const idRes = await fetchFn(`${normalizedPlexUrl}/identity`, {
-    headers: plexHeaders(clientId, token)
+    headers: plexHeaders(clientId, token),
+    signal: AbortSignal.timeout(5000)
   });
   if (!idRes.ok) {
-    throw new Error(`Cannot reach Plex Media Server at ${normalizedPlexUrl} (${idRes.status})`);
+    throw new Error(`Cannot reach the configured media server (${idRes.status})`);
   }
   const idJson = (await idRes.json()) as {
     MediaContainer?: { machineIdentifier?: string; friendlyName?: string };
   };
   const machineId = idJson.MediaContainer?.machineIdentifier;
   if (!machineId) {
-    throw new Error('Plex server /identity response did not include machineIdentifier');
+    throw new Error('Media server identity response was incomplete');
   }
   if (expectedMachineId && machineId !== expectedMachineId) {
-    throw new Error('Selected server machineIdentifier does not match configured Plex server');
+    throw new Error('Selected server does not match the configured media server');
   }
 
-  // 2. Fetch user profile from plex.tv
+  // 2. Fetch user profile
   const userRes = await fetchFn('https://plex.tv/api/v2/user', {
-    headers: plexHeaders(clientId, token)
+    headers: plexHeaders(clientId, token),
+    signal: AbortSignal.timeout(8000)
   });
   if (!userRes.ok) {
-    throw new Error(`Failed to verify Plex user profile (${userRes.status})`);
+    throw new Error(`Failed to verify account profile (${userRes.status})`);
   }
   const userJson = (await userRes.json()) as {
     id: number;
@@ -346,12 +368,13 @@ export async function verifyPlexUserForServer(options: {
   };
 
   // 3. Check resources for ownership or shared access
-  let serverName = idJson.MediaContainer?.friendlyName || 'Plex Media Server';
+  let serverName = idJson.MediaContainer?.friendlyName || 'Media Server';
   let hasServerAccess = false;
   let isOwner = false;
 
   const resourcesRes = await fetchFn('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=0', {
-    headers: plexHeaders(clientId, token)
+    headers: plexHeaders(clientId, token),
+    signal: AbortSignal.timeout(8000)
   });
   if (resourcesRes.ok) {
     const resources = (await resourcesRes.json()) as Array<{
@@ -367,10 +390,11 @@ export async function verifyPlexUserForServer(options: {
     }
   }
 
-  // 4. Fallback ownership check directly against PMS /myplex/account
+  // 4. Fallback ownership check directly against server /myplex/account
   if (!isOwner) {
     const acctRes = await fetchFn(`${normalizedPlexUrl}/myplex/account`, {
-      headers: plexHeaders(clientId, token)
+      headers: plexHeaders(clientId, token),
+      signal: AbortSignal.timeout(5000)
     });
     if (acctRes.ok) {
       isOwner = true;
@@ -381,15 +405,15 @@ export async function verifyPlexUserForServer(options: {
   if (!isOwner && !(allowFriends && hasServerAccess)) {
     throw new Error(
       allowFriends
-        ? 'Your Plex account does not have access to this Plex Media Server.'
-        : 'Only the Plex Server Owner can sign in (Plex Friend hosting is disabled by admin).'
+        ? 'Your account does not have access to this media server.'
+        : 'Only the server owner can sign in (shared library hosting is disabled by admin).'
     );
   }
 
   return {
     role: isOwner ? 'admin' : 'friend',
     plexUserId: userJson.id,
-    username: userJson.username || userJson.title || 'Plex Host',
+    username: userJson.username || userJson.title || 'Host',
     email: userJson.email,
     thumb: userJson.thumb,
     serverMachineId: machineId,

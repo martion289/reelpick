@@ -98,6 +98,15 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
   const [selectedGenre, setSelectedGenre] = useState<string>('');
   const [unwatchedOnly, setUnwatchedOnly] = useState<boolean>(true);
   const [deckSize, setDeckSize] = useState<number>(20);
+  const wasFiltersOpenRef = useRef(false);
+
+  useEffect(() => {
+    const justOpened = filtersOpen && !wasFiltersOpenRef.current;
+    wasFiltersOpenRef.current = filtersOpen;
+    if (justOpened && stage !== 'welcome') {
+      setMode(activeMode);
+    }
+  }, [filtersOpen, stage, activeMode]);
 
   // Deck & turn state
   const [loadingDeck, setLoadingDeck] = useState(false);
@@ -815,7 +824,7 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
       ) : stage === 'swipe' && activePlayer ? (
         <div className="flex-1 min-h-0 w-full max-w-[440px] mx-auto flex flex-col">
           <SwipeDeckStage
-            active={stage === 'swipe' && !filtersOpen}
+            active={stage === 'swipe' && !filtersOpen && !adminOpen}
             sessionKey={deckSessionKey}
             cardsRemaining={remainingForActivePlayer}
             totalCount={deck.length}
