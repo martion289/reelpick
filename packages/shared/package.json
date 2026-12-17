@@ -1,6 +1,6 @@
 {
-  "name": "@syncreel/shared",
-  "version": "1.0.0",
+  "name": "@reelpick/shared",
+  "version": "3.0.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

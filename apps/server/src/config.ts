@@ -10,7 +10,7 @@ const EnvSchema = z.object({
   PLEX_URL: z.string().default(''),
   APP_SECRET: z.string().optional(),
   DATA_DIR: z.string().min(1).default('./data'),
-  CLIENT_IDENTIFIER: z.string().min(4).default('syncreel-plex-01')
+  CLIENT_IDENTIFIER: z.string().min(4).default('reelpick-01')
 });
 
 export interface AppConfig {
@@ -55,7 +55,7 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): App
   if (isPlaceholder) {
     appSecret = loadOrGenerateSecret(dataDir);
     if (parsed.NODE_ENV !== 'test') {
-      console.info(`[SyncReel] Using auto-generated secret persisted at ${path.join(dataDir, 'secret.key')}`);
+      console.info(`[ReelPick] Using auto-generated secret persisted at ${path.join(dataDir, 'secret.key')}`);
     }
   }
 

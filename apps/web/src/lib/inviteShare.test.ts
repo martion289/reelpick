@@ -19,37 +19,35 @@ describe('generateFunRoomSlug', () => {
 });
 
 describe('buildInviteMessage', () => {
-  it('formats room name, optional media title, URL, code, and conditional PIN', () => {
+  it('formats session name, URL, code, and conditional PIN', () => {
     const base = buildInviteMessage({
       roomName: 'Friday Film Club',
       roomCode: 'velvet-cinema',
-      inviteUrl: 'https://watch.example.com/room/velvet-cinema',
-      mediaTitle: 'Interstellar',
+      inviteUrl: 'https://swipe.example.com/session/velvet-cinema',
       pin: '4321',
       includePin: false
     });
 
-    expect(base).toContain('Join "Friday Film Club" on SyncReel!');
-    expect(base).toContain('Now playing: Interstellar');
-    expect(base).toContain('https://watch.example.com/room/velvet-cinema');
-    expect(base).toContain('Room code: velvet-cinema');
+    expect(base).toContain('Join "Friday Film Club" on ReelPick!');
+    expect(base).toContain('No account needed — tap to swipe & pick what we watch:');
+    expect(base).toContain('https://swipe.example.com/session/velvet-cinema');
+    expect(base).toContain('Session code: velvet-cinema');
     expect(base).not.toContain('4321');
 
     const withPin = buildInviteMessage({
       roomName: 'Friday Film Club',
       roomCode: 'velvet-cinema',
-      inviteUrl: 'https://watch.example.com/room/velvet-cinema',
+      inviteUrl: 'https://swipe.example.com/session/velvet-cinema',
       pin: '4321',
       includePin: true
     });
-    expect(withPin).not.toContain('Now playing:');
     expect(withPin).toContain('PIN: 4321');
   });
 });
 
 describe('buildShareChannelUrls', () => {
   it('creates properly encoded share URLs for WhatsApp, SMS, Telegram, and Email', () => {
-    const inviteUrl = 'https://watch.example.com/room/K7M4QP';
+    const inviteUrl = 'https://swipe.example.com/session/K7M4QP';
     const message = buildInviteMessage({
       roomName: 'Movie Night',
       roomCode: 'K7M4QP',
@@ -66,12 +64,13 @@ describe('buildShareChannelUrls', () => {
     expect(urls.sms).toMatch(/^sms:\?&body=/);
     expect(urls.telegram).toContain(encodeURIComponent(inviteUrl));
     expect(urls.email).toMatch(/^mailto:\?subject=.*&body=/);
+    expect(decodeURIComponent(urls.email)).toContain('ReelPick');
   });
 });
 
 describe('buildQrSvgPath', () => {
-  it('encodes a room URL into a valid SVG path and module grid size', () => {
-    const qr = buildQrSvgPath('https://watch.example.com/room/K7M4QP');
+  it('encodes a session URL into a valid SVG path and module grid size', () => {
+    const qr = buildQrSvgPath('https://swipe.example.com/session/K7M4QP');
     expect(qr.size).toBeGreaterThanOrEqual(21);
     expect(qr.path.startsWith('M')).toBe(true);
     expect(qr.path).toContain('h1v1h-1z');

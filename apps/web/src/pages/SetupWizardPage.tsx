@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AuthUser, DiscoveredPlexServer } from '@syncreel/shared';
+import type { AuthUser, DiscoveredPlexServer } from '@reelpick/shared';
 import {
   CheckCircle2,
   Loader2,
@@ -31,8 +31,6 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
   const [selectedUrl, setSelectedUrl] = useState<string>('');
   const [customUrl, setCustomUrl] = useState<string>('');
   const [allowPlexFriends, setAllowPlexFriends] = useState(true);
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [webhookAutoNotify, setWebhookAutoNotify] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,9 +117,7 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
       const res = await api.completeSetup({
         setupTicket,
         plexUrl: finalUrl,
-        allowPlexFriends,
-        webhookUrl: webhookUrl.trim() || undefined,
-        webhookAutoNotify
+        allowPlexFriends
       });
       onSetupComplete(res.user);
     } catch (err) {
@@ -138,7 +134,7 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
           <div className="flex items-center gap-3">
             <img src="/favicon.svg" alt="" className="w-9 h-9 rounded-lg" />
             <div>
-              <h1 className="font-display text-lg font-bold text-[#F5F7FA]">Welcome to SyncReel</h1>
+              <h1 className="font-display text-lg font-bold text-[#F5F7FA]">Welcome to ReelPick</h1>
               <p className="text-xs text-[#98A0B0]">First-time server setup • Step {step} of 3</p>
             </div>
           </div>
@@ -167,7 +163,7 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
               Connect your media server owner account
             </h2>
             <p className="text-sm text-[#98A0B0] leading-relaxed">
-              Sign in with the account that owns your Media Server. SyncReel will automatically
+              Sign in with the account that owns your Media Server. ReelPick will automatically
               discover your server connections and configure encrypted local storage.
             </p>
 
@@ -299,7 +295,7 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
         {step === 3 && (
           <form onSubmit={finishSetup} className="space-y-4">
             <h2 className="font-display text-base font-semibold text-[#F5F7FA]">
-              Room Defaults &amp; Notifications
+              Session Access &amp; Defaults
             </h2>
 
             <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#07080A] border border-white/10 cursor-pointer">
@@ -311,36 +307,14 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
               />
               <div>
                 <p className="text-xs font-semibold text-[#F5F7FA]">
-                  Allow Shared Library Friends to host rooms
+                  Allow Shared Library Friends to host sessions
                 </p>
                 <p className="text-[11px] text-[#98A0B0] mt-0.5">
-                  Anyone you share your media library with can sign in and start rooms using their
-                  own permissions. (Invite-link guests still need zero accounts.)
+                  Anyone you share your media library with can sign in and host picker sessions
+                  using their own permissions. (QR-code guests still need zero accounts.)
                 </p>
               </div>
             </label>
-
-            <div className="p-3.5 rounded-xl bg-[#07080A] border border-white/10 space-y-2.5">
-              <label className="block text-xs font-semibold text-[#F5F7FA]">
-                Discord / Webhook URL (Optional)
-              </label>
-              <input
-                type="url"
-                value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder="https://discord.com/api/webhooks/..."
-                className="w-full px-3 py-2 rounded-lg bg-[#101216] border border-white/10 text-xs text-[#F5F7FA] placeholder-[#5C6475] focus:outline-none focus:border-white/30"
-              />
-              <label className="flex items-center gap-2 text-xs text-[#98A0B0] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={webhookAutoNotify}
-                  onChange={(e) => setWebhookAutoNotify(e.target.checked)}
-                  className="w-4 h-4 accent-[#F5F7FA]"
-                />
-                <span>Auto-announce when a movie or show loads</span>
-              </label>
-            </div>
 
             <div className="flex gap-2.5 pt-2">
               <button
@@ -363,7 +337,7 @@ export function SetupWizardPage({ onSetupComplete }: SetupWizardPageProps) {
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    <span>Finish &amp; Launch SyncReel</span>
+                    <span>Finish &amp; Launch ReelPick</span>
                   </>
                 )}
               </button>

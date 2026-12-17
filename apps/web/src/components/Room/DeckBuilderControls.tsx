@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { PlexGenre, PlexLibrarySection, SoloDeckCategory } from '@syncreel/shared';
-import { SOLO_DECK_CATEGORIES } from '@syncreel/shared';
-import { ChevronDown, Loader2, Sparkles, Tag } from 'lucide-react';
+import type { PlexGenre, PlexLibrarySection, SoloDeckCategory } from '@reelpick/shared';
+import {
+  getInSeasonGenre,
+  SEASONAL_GENRES,
+  SOLO_DECK_CATEGORIES
+} from '@reelpick/shared';
+import { Calendar, ChevronDown, Film, Loader2, Sparkles, Tag, Tv } from 'lucide-react';
 
 interface DeckBuilderControlsProps {
   category: SoloDeckCategory;
@@ -41,15 +45,43 @@ export function DeckBuilderControls({
   const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
-    if (filterType === 'genre' && !selectedGenre && genres.length > 0) {
-      onSelectedGenreChange(genres[0].title);
+    if (filterType === 'genre' && !selectedGenre) {
+      if (genres.length > 0) {
+        onSelectedGenreChange(genres[0].title);
+      } else {
+        onSelectedGenreChange((getInSeasonGenre() ?? SEASONAL_GENRES[0]).title);
+      }
     }
   }, [filterType, selectedGenre, genres, onSelectedGenreChange]);
 
+  const mediaType: 'movie' | 'show' =
+    libraryFilter === 'show' || sections.find((s) => s.key === libraryFilter)?.type === 'show'
+      ? 'show'
+      : 'movie';
+
+  const typeSections = useMemo(
+    () => sections.filter((s) => s.type === mediaType),
+    [sections, mediaType]
+  );
+
+  const inSeason = useMemo(() => getInSeasonGenre(), []);
+
+  const orderedSeasonal = useMemo(() => {
+    const q = genreQuery.trim().toLowerCase();
+    const sorted = inSeason
+      ? [inSeason, ...SEASONAL_GENRES.filter((s) => s.id !== inSeason.id)]
+      : SEASONAL_GENRES;
+    if (!q) return sorted;
+    return sorted.filter((s) => s.title.toLowerCase().includes(q));
+  }, [inSeason, genreQuery]);
+
   const visibleGenres = useMemo(() => {
     const q = genreQuery.trim().toLowerCase();
-    if (!q) return genres;
-    return genres.filter((g) => g.title.toLowerCase().includes(q));
+    const nonSeasonal = genres.filter(
+      (g) => !SEASONAL_GENRES.some((s) => s.title.toLowerCase() === g.title.toLowerCase())
+    );
+    if (!q) return nonSeasonal;
+    return nonSeasonal.filter((g) => g.title.toLowerCase().includes(q));
   }, [genres, genreQuery]);
 
   const handleSelectMode = (nextMode: 'category' | 'genre') => {
@@ -62,23 +94,58 @@ export function DeckBuilderControls({
         onUnwatchedOnlyChange(true);
       }
       onCategoryChange('wildcard');
-      if (!selectedGenre && genres.length > 0) {
-        onSelectedGenreChange(genres[0].title);
+      if (!selectedGenre) {
+        if (genres.length > 0) {
+          onSelectedGenreChange(genres[0].title);
+        } else {
+          onSelectedGenreChange((inSeason ?? SEASONAL_GENRES[0]).title);
+        }
       }
     }
   };
 
-  const librarySummary =
-    libraryFilter === 'all'
-      ? 'All Libraries'
-      : libraryFilter === 'movie'
-        ? 'Movies'
-        : libraryFilter === 'show'
-          ? 'TV Shows'
-          : sections.find((s) => s.key === libraryFilter)?.title ?? 'Library';
+  const selectedSection = sections.find((s) => s.key === libraryFilter && s.type === mediaType);
+  const librarySummary = selectedSection
+    ? selectedSection.title
+    : mediaType === 'show'
+      ? 'TV Shows'
+      : 'Films';
 
   return (
     <div className="space-y-4">
+      {/* Separate Films & TV Shows cleanly */}
+      <div>
+        <span className="block text-[11px] font-medium uppercase tracking-wider text-[#98A0B0] mb-2">
+          Format
+        </span>
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#07080A] border border-white/10">
+          <button
+            type="button"
+            onClick={() => onLibraryFilterChange('movie')}
+            className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition ${
+              mediaType === 'movie'
+                ? 'bg-[#F5F7FA] text-[#07080A]'
+                : 'text-[#98A0B0] hover:text-[#F5F7FA]'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5" />
+            <span>Films</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onLibraryFilterChange('show')}
+            className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition ${
+              mediaType === 'show'
+                ? 'bg-[#F5F7FA] text-[#07080A]'
+                : 'text-[#98A0B0] hover:text-[#F5F7FA]'
+            }`}
+          >
+            <Tv className="w-3.5 h-3.5" />
+            <span>TV Shows</span>
+          </button>
+        </div>
+      </div>
+
       {/* Mutually Exclusive Filter Mode: Category OR Genre */}
       <div>
         <div className="flex items-center justify-between gap-2 mb-2">
@@ -121,6 +188,8 @@ export function DeckBuilderControls({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {SOLO_DECK_CATEGORIES.map((cat) => {
               const active = category === cat.id;
+              const badge =
+                cat.id === 'short-sweet' && mediaType === 'show' ? '< 45 min eps' : cat.badge;
               return (
                 <button
                   key={cat.id}
@@ -142,15 +211,15 @@ export function DeckBuilderControls({
                       active ? 'text-[#07080A]/70' : 'text-[#5C6475]'
                     }`}
                   >
-                    {cat.badge}
+                    {badge}
                   </span>
                 </button>
               );
             })}
           </div>
         ) : (
-          <div className="space-y-2.5">
-            {genres.length > 12 && (
+          <div className="space-y-3">
+            {genres.length > 10 && (
               <input
                 type="search"
                 value={genreQuery}
@@ -159,38 +228,86 @@ export function DeckBuilderControls({
                 className="w-full px-3 py-2 rounded-xl bg-[#07080A] border border-white/10 text-xs text-[#F5F7FA] placeholder:text-[#5C6475] focus:outline-none focus:border-white/30"
               />
             )}
-            {loadingGenres && genres.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[#98A0B0]">Loading genres…</div>
-            ) : visibleGenres.length === 0 ? (
-              <div className="py-5 text-center text-xs text-[#98A0B0]">
-                No genres available for this library filter.
-              </div>
-            ) : (
-              <div className="max-h-48 overflow-y-auto pr-1 flex flex-wrap gap-1.5">
-                {visibleGenres.map((g) => {
-                  const active = selectedGenre === g.title;
-                  return (
-                    <button
-                      key={g.title}
-                      type="button"
-                      onClick={() => onSelectedGenreChange(g.title)}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-                        active
-                          ? 'bg-[#F5F7FA] border-[#F5F7FA] text-[#07080A] font-semibold'
-                          : 'bg-[#07080A] border-white/10 text-[#98A0B0] hover:text-[#F5F7FA] hover:border-white/25'
-                      }`}
-                    >
-                      {g.title}
-                    </button>
-                  );
-                })}
+
+            {/* Seasonal Genres */}
+            {orderedSeasonal.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#98A0B0]">
+                  <Calendar className="w-3 h-3" />
+                  <span>Seasonal</span>
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {orderedSeasonal.map((s) => {
+                    const active = selectedGenre.toLowerCase() === s.title.toLowerCase();
+                    const isCurrentSeason = inSeason?.id === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onSelectedGenreChange(s.title)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                          active
+                            ? 'bg-[#F5F7FA] border-[#F5F7FA] text-[#07080A] font-semibold'
+                            : 'bg-[#07080A] border-white/15 text-[#F5F7FA] hover:border-white/35'
+                        }`}
+                      >
+                        <span>{s.title}</span>
+                        {isCurrentSeason && (
+                          <span
+                            className={`text-[9px] font-mono uppercase px-1.5 py-0.2 rounded ${
+                              active
+                                ? 'bg-[#07080A]/12 text-[#07080A]'
+                                : 'bg-[#22C55E]/15 text-[#22C55E]'
+                            }`}
+                          >
+                            In Season
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
+
+            {/* Library Genres */}
+            {loadingGenres && genres.length === 0 ? (
+              <div className="py-4 text-center text-xs text-[#98A0B0]">Loading genres…</div>
+            ) : visibleGenres.length === 0 && orderedSeasonal.length === 0 ? (
+              <div className="py-5 text-center text-xs text-[#98A0B0]">
+                No genres available for this format.
+              </div>
+            ) : visibleGenres.length > 0 ? (
+              <div className="space-y-1.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#5C6475]">
+                  Library Genres
+                </span>
+                <div className="max-h-40 overflow-y-auto pr-1 flex flex-wrap gap-1.5">
+                  {visibleGenres.map((g) => {
+                    const active = selectedGenre === g.title;
+                    return (
+                      <button
+                        key={g.title}
+                        type="button"
+                        onClick={() => onSelectedGenreChange(g.title)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                          active
+                            ? 'bg-[#F5F7FA] border-[#F5F7FA] text-[#07080A] font-semibold'
+                            : 'bg-[#07080A] border-white/10 text-[#98A0B0] hover:text-[#F5F7FA] hover:border-white/25'
+                        }`}
+                      >
+                        {g.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
           </div>
         )}
       </div>
 
-      {/* Collapsible More Options (Library, Unwatched, Deck Size) */}
+      {/* Collapsible More Options (Specific Section if multiple, Unwatched, Deck Size) */}
       <div className="rounded-xl border border-white/10 bg-[#07080A] overflow-hidden">
         <button
           type="button"
@@ -211,48 +328,28 @@ export function DeckBuilderControls({
         </button>
 
         {moreOpen && (
-          <div className="px-3.5 pb-3.5 pt-2 border-t border-white/8 space-y-3">
-            {/* Library Format */}
-            <div>
-              <span className="block text-[11px] font-medium text-[#98A0B0] mb-1.5">Library</span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {[
-                  { id: 'all', label: 'All' },
-                  { id: 'movie', label: 'Movies' },
-                  { id: 'show', label: 'TV Shows' }
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onLibraryFilterChange(opt.id)}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-medium border transition ${
-                      libraryFilter === opt.id
-                        ? 'bg-[#F5F7FA] text-[#07080A] border-[#F5F7FA] font-semibold'
-                        : 'bg-[#101216] text-[#98A0B0] border-white/10 hover:text-[#F5F7FA]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              {sections.length > 1 && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-white/8 space-y-3">
+            {typeSections.length > 1 && (
+              <div>
+                <span className="block text-[11px] font-medium text-[#98A0B0] mb-1.5">
+                  Library Section
+                </span>
                 <select
                   value={libraryFilter}
                   onChange={(e) => onLibraryFilterChange(e.target.value)}
-                  className="mt-2 w-full px-3 py-1.5 rounded-lg bg-[#101216] border border-white/10 text-xs text-[#F5F7FA] focus:outline-none focus:border-white/30"
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#101216] border border-white/10 text-xs text-[#F5F7FA] focus:outline-none focus:border-white/30"
                 >
-                  <option value="all">All Libraries</option>
-                  <option value="movie">All Movies</option>
-                  <option value="show">All TV Shows</option>
-                  {sections.map((s) => (
+                  <option value={mediaType}>
+                    {mediaType === 'show' ? 'All TV Shows' : 'All Films'}
+                  </option>
+                  {typeSections.map((s) => (
                     <option key={s.key} value={s.key}>
-                      {s.title} ({s.type})
+                      {s.title}
                     </option>
                   ))}
                 </select>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Unwatched & Deck Size */}
             <div className="flex items-center justify-between gap-3 flex-wrap">

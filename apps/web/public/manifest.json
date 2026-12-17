@@ -1,7 +1,7 @@
 {
-  "name": "SyncReel — Watch Together & Movie Picker",
-  "short_name": "SyncReel",
-  "description": "Self-hosted private screening rooms, Swipe Match, and 1v1 movie picker.",
+  "name": "ReelPick — Movie Night Picker",
+  "short_name": "ReelPick",
+  "description": "Self-hosted Movie Night Picker & 1v1 Knockout PWA for your media library.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

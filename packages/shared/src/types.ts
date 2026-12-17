@@ -1,79 +1,3 @@
-export type QualityPreset =
-  | 'original'
-  | '1080p-12m'
-  | '1080p-8m'
-  | '720p-4m'
-  | '480p-2m';
-
-export interface QualityPresetMeta {
-  id: QualityPreset;
-  label: string;
-  shortLabel: string;
-  maxVideoBitrate?: number;
-  videoResolution?: string;
-}
-
-export const QUALITY_PRESETS: Record<QualityPreset, QualityPresetMeta> = {
-  original: {
-    id: 'original',
-    label: 'Original (Direct Stream preferred)',
-    shortLabel: 'Original'
-  },
-  '1080p-12m': {
-    id: '1080p-12m',
-    label: '1080p HD (12 Mbps)',
-    shortLabel: '1080p High',
-    maxVideoBitrate: 12000,
-    videoResolution: '1920x1080'
-  },
-  '1080p-8m': {
-    id: '1080p-8m',
-    label: '1080p HD (8 Mbps)',
-    shortLabel: '1080p',
-    maxVideoBitrate: 8000,
-    videoResolution: '1920x1080'
-  },
-  '720p-4m': {
-    id: '720p-4m',
-    label: '720p HD (4 Mbps)',
-    shortLabel: '720p',
-    maxVideoBitrate: 4000,
-    videoResolution: '1280x720'
-  },
-  '480p-2m': {
-    id: '480p-2m',
-    label: '480p SD (2 Mbps)',
-    shortLabel: '480p',
-    maxVideoBitrate: 2000,
-    videoResolution: '854x480'
-  }
-};
-
-export type StreamMode = 'per-viewer' | 'eco-shared';
-
-export interface MediaStreamInfo {
-  id: number;
-  streamType: 1 | 2 | 3; // 1 = video, 2 = audio, 3 = subtitle
-  streamIndex?: number;
-  codec: string;
-  displayTitle: string;
-  language?: string;
-  languageCode?: string;
-  selected: boolean;
-  default: boolean;
-  forced: boolean;
-  key?: string;
-  isTextSubtitle: boolean;
-  isEmbeddedTextSubtitle: boolean;
-  requiresBurnIn: boolean;
-}
-
-export interface MediaMarker {
-  type: 'intro' | 'credits';
-  startMs: number;
-  endMs: number;
-}
-
 export interface MediaSummary {
   ratingKey: string;
   type: 'movie' | 'episode' | 'show' | 'season';
@@ -94,31 +18,6 @@ export interface MediaSummary {
   childCount?: number;
 }
 
-export interface MediaDetails extends MediaSummary {
-  partId: number;
-  streams: MediaStreamInfo[];
-  markers: MediaMarker[];
-  nextEpisode?: MediaSummary;
-}
-
-export interface QueueItem {
-  id: string;
-  media: MediaSummary;
-  addedBy: string;
-}
-
-export type PlaybackStatus = 'idle' | 'playing' | 'paused' | 'buffering';
-
-export interface PlaybackState {
-  status: PlaybackStatus;
-  anchorPositionMs: number;
-  anchorServerTimeMs: number;
-  playbackRate: number;
-  version: number;
-  bufferingParticipantIds: string[];
-  updatedBy?: string;
-}
-
 export type ParticipantRole = 'host' | 'guest';
 export type UserRole = 'admin' | 'friend';
 
@@ -127,42 +26,6 @@ export interface Participant {
   name: string;
   role: ParticipantRole;
   isConnected: boolean;
-  isBuffering: boolean;
-  isCasting: boolean;
-  isMuted: boolean;
-  isReady: boolean;
-  plexScrobbleLinked: boolean;
-  driftMs: number | null;
-}
-
-export interface ChatMessage {
-  id: string;
-  participantId: string;
-  participantName: string;
-  role: ParticipantRole;
-  text: string;
-  createdAtMs: number;
-}
-
-export interface MoviePollOption {
-  media: MediaSummary;
-  voterIds: string[];
-}
-
-export interface MoviePoll {
-  id: string;
-  status: 'open' | 'closed';
-  createdBy: string;
-  options: MoviePollOption[];
-  winnerRatingKey?: string;
-  createdAtMs: number;
-}
-
-export interface ReadyCheckState {
-  active: boolean;
-  initiatedBy: string;
-  readyParticipantIds: string[];
-  countdownEndServerTimeMs: number | null;
 }
 
 export type SoloDeckCategory =
@@ -224,6 +87,30 @@ export const SOLO_DECK_CATEGORIES: Array<{
   }
 ];
 
+export interface SeasonalGenreOption {
+  id: 'christmas' | 'halloween' | 'valentines' | 'summer';
+  title: string;
+  months: number[];
+}
+
+export const SEASONAL_GENRES: SeasonalGenreOption[] = [
+  { id: 'christmas', title: 'Christmas', months: [11, 12] },
+  { id: 'halloween', title: 'Halloween', months: [10] },
+  { id: 'valentines', title: "Valentine's", months: [2] },
+  { id: 'summer', title: 'Summer', months: [6, 7, 8] }
+];
+
+export function getInSeasonGenre(date = new Date()): SeasonalGenreOption | null {
+  const month = date.getMonth() + 1;
+  return SEASONAL_GENRES.find((s) => s.months.includes(month)) ?? null;
+}
+
+export function findSeasonalGenre(value: string | null | undefined): SeasonalGenreOption | null {
+  if (!value) return null;
+  const norm = value.trim().toLowerCase();
+  return SEASONAL_GENRES.find((s) => s.id === norm || s.title.toLowerCase() === norm) ?? null;
+}
+
 export interface SoloDiscoverRequest {
   category: SoloDeckCategory;
   libraryFilter: string;
@@ -240,7 +127,7 @@ export interface SoloDiscoverResponse {
 
 export interface SwipeMatchConfig {
   category?: SoloDeckCategory;
-  libraryFilter: string; // 'all' | 'movie' | 'show' | sectionKey
+  libraryFilter: string; // 'movie' | 'show' | sectionKey
   genre: string | null; // null = Wildcard
   unwatchedOnly: boolean;
   deckSize: number;
@@ -268,10 +155,23 @@ export interface KnockoutBracketState {
   totalChoicesRequired: number;
 }
 
+export interface KnockoutCoinFlip {
+  id: string;
+  leftTitle: string;
+  rightTitle: string;
+  leftThumb?: string;
+  rightThumb?: string;
+  winnerSide: 'left' | 'right';
+  winnerTitle: string;
+  triggeredBy: string;
+  createdAtMs: number;
+}
+
 export interface SwipeKnockoutState extends KnockoutBracketState {
   votesByParticipantId: Record<string, string>;
   tied: boolean;
   lastTieBreakMessage?: string | null;
+  lastCoinFlip?: KnockoutCoinFlip | null;
 }
 
 export interface SwipeMatchState {
@@ -290,22 +190,13 @@ export interface SwipeMatchState {
 export interface RoomSnapshot {
   code: string;
   name: string;
-  purpose?: 'watch' | 'picker';
   hasPin: boolean;
-  hostOnlyControl: boolean;
-  streamMode: StreamMode;
-  ecoQuality: QualityPreset;
-  currentMedia: MediaDetails | null;
-  queue: QueueItem[];
-  playback: PlaybackState;
+  serverMachineId?: string;
+  serverName?: string;
   participants: Participant[];
-  chatHistory: ChatMessage[];
-  poll: MoviePoll | null;
-  readyCheck: ReadyCheckState;
   swipeMatch: SwipeMatchState | null;
   selfSwipeOrder?: string[];
   selfSwipedKeys?: string[];
-  hasWebhook: boolean;
 }
 
 export interface PlexLibrarySection {
@@ -333,7 +224,6 @@ export interface SetupStatus {
   serverName?: string;
   plexUrl?: string;
   allowPlexFriends: boolean;
-  hasWebhook: boolean;
 }
 
 export interface DiscoveredPlexConnection {
@@ -354,55 +244,22 @@ export interface DiscoveredPlexServer {
 export interface RoomPublicInfo {
   code: string;
   name: string;
-  purpose?: 'watch' | 'picker';
   hasPin: boolean;
   participantCount: number;
-  currentMediaTitle?: string;
-  currentMediaSubtitle?: string;
-  currentMediaThumb?: string;
   hasAccess?: boolean;
   selfRole?: ParticipantRole;
   selfName?: string;
   hostAlreadyConnected?: boolean;
 }
 
-export interface TextSubtitleTrack {
-  streamId: number;
-  label: string;
-  languageCode: string;
-  url: string;
-  forced: boolean;
-}
-
-export interface StreamSessionResponse {
-  streamToken: string;
-  hlsUrl: string;
-  textSubtitles: TextSubtitleTrack[];
-  activeAudioStreamId?: number;
-  activeBurnInSubtitleStreamId?: number;
-  streamMode: StreamMode;
-  ecoQuality: QualityPreset;
-}
-
 export interface AdminRoomInfo {
   code: string;
   name: string;
   hasPin: boolean;
-  streamMode: StreamMode;
   participantCount: number;
-  currentMediaTitle?: string;
+  deckSize: number;
+  matchedCount: number;
   createdAtMs: number;
-}
-
-export interface AdminStreamInfo {
-  streamToken: string;
-  roomCode: string;
-  participantId: string;
-  plexSessionId: string;
-  mediaTitle: string;
-  quality: QualityPreset;
-  streamMode: StreamMode;
-  lastSeenAtMs: number;
 }
 
 export interface AdminOverview {
@@ -410,10 +267,6 @@ export interface AdminOverview {
     plexUrl: string;
     serverName: string;
     allowPlexFriends: boolean;
-    webhookUrl: string;
-    webhookAutoNotify: boolean;
-    defaultHostOnlyControl: boolean;
   };
   rooms: AdminRoomInfo[];
-  streams: AdminStreamInfo[];
 }

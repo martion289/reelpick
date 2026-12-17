@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { MediaSummary } from '@syncreel/shared';
+import type { MediaSummary } from '@reelpick/shared';
 import {
   advanceKnockoutBracket,
   aggregatePassThePhoneLikes,
-  createKnockoutBracket
+  createKnockoutBracket,
+  tallyMatchupVotes
 } from './knockoutBracket.js';
 
 function movie(id: string, title = `Movie ${id}`): MediaSummary {
@@ -102,5 +103,29 @@ describe('aggregatePassThePhoneLikes', () => {
     );
     expect(divergent.unanimous).toHaveLength(0);
     expect(divergent.knockoutPool.map((m) => m.ratingKey)).toEqual(['1', '2', '3', '4']);
+  });
+});
+
+describe('tallyMatchupVotes', () => {
+  it('detects 1-1 and 2-2 ties as well as clear majority winners', () => {
+    const tieOneAll = tallyMatchupVotes({ p1: 'a', p2: 'b' }, 'a', 'b');
+    expect(tieOneAll.leftVotes).toBe(1);
+    expect(tieOneAll.rightVotes).toBe(1);
+    expect(tieOneAll.tied).toBe(true);
+    expect(tieOneAll.winnerKey).toBeNull();
+
+    const tieTwoAll = tallyMatchupVotes({ p1: 'a', p2: 'b', p3: 'a', p4: 'b' }, 'a', 'b');
+    expect(tieTwoAll.leftVotes).toBe(2);
+    expect(tieTwoAll.rightVotes).toBe(2);
+    expect(tieTwoAll.tied).toBe(true);
+    expect(tieTwoAll.winnerKey).toBeNull();
+
+    const majority = tallyMatchupVotes({ p1: 'a', p2: 'b', p3: 'a' }, 'a', 'b');
+    expect(majority.leftVotes).toBe(2);
+    expect(majority.rightVotes).toBe(1);
+    expect(majority.leftVoterIds).toEqual(['p1', 'p3']);
+    expect(majority.rightVoterIds).toEqual(['p2']);
+    expect(majority.tied).toBe(false);
+    expect(majority.winnerKey).toBe('a');
   });
 });

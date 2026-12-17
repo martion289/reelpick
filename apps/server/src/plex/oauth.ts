@@ -1,4 +1,4 @@
-import type { DiscoveredPlexConnection, DiscoveredPlexServer, UserRole } from '@syncreel/shared';
+import type { DiscoveredPlexConnection, DiscoveredPlexServer, UserRole } from '@reelpick/shared';
 
 export interface PlexPinCreated {
   id: number;
@@ -26,10 +26,10 @@ function plexHeaders(clientId: string, token?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-Plex-Client-Identifier': clientId,
-    'X-Plex-Product': 'SyncReel',
-    'X-Plex-Version': '1.0.0',
+    'X-Plex-Product': 'ReelPick',
+    'X-Plex-Version': '3.0.0',
     'X-Plex-Platform': 'Web',
-    'X-Plex-Device': 'SyncReel Server'
+    'X-Plex-Device': 'ReelPick Server'
   };
   if (token) {
     headers['X-Plex-Token'] = token;
@@ -148,7 +148,7 @@ export async function createPlexAuthPin(
   const params = new URLSearchParams({
     clientID: clientId,
     code: data.code,
-    'context[device][product]': 'SyncReel'
+    'context[device][product]': 'ReelPick'
   });
 
   const forwardUrl = options?.buildForwardUrl?.(data.id);

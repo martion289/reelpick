@@ -1,11 +1,48 @@
-import type { MediaSummary } from '@syncreel/shared';
+import type { MediaSummary } from '@reelpick/shared';
 export {
   advanceKnockoutBracket,
   createKnockoutBracket,
   getRoundTitle,
   type KnockoutBracketState,
   type KnockoutMatchup
-} from '@syncreel/shared';
+} from '@reelpick/shared';
+
+export interface MatchupVoteTally {
+  leftVotes: number;
+  rightVotes: number;
+  leftVoterIds: string[];
+  rightVoterIds: string[];
+  winnerKey: string | null;
+  tied: boolean;
+}
+
+export function tallyMatchupVotes(
+  votesByPlayerId: Record<string, string>,
+  leftKey: string,
+  rightKey: string
+): MatchupVoteTally {
+  const leftVoterIds: string[] = [];
+  const rightVoterIds: string[] = [];
+
+  for (const [playerId, voteKey] of Object.entries(votesByPlayerId)) {
+    if (voteKey === leftKey) leftVoterIds.push(playerId);
+    else if (voteKey === rightKey) rightVoterIds.push(playerId);
+  }
+
+  const leftVotes = leftVoterIds.length;
+  const rightVotes = rightVoterIds.length;
+  const tied = leftVotes > 0 && leftVotes === rightVotes;
+  const winnerKey = leftVotes > rightVotes ? leftKey : rightVotes > leftVotes ? rightKey : null;
+
+  return {
+    leftVotes,
+    rightVotes,
+    leftVoterIds,
+    rightVoterIds,
+    winnerKey,
+    tied
+  };
+}
 
 export function aggregatePassThePhoneLikes(
   players: Array<{ id: string; name: string; likedKeys: string[] }>,

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  KnockoutCoinFlip,
   MediaSummary,
   Participant,
   ParticipantRole,
   SwipeKnockoutState
-} from '@syncreel/shared';
+} from '@reelpick/shared';
 import {
+  ArrowRight,
   Award,
   Check,
   Crown,
@@ -13,18 +15,21 @@ import {
   ExternalLink,
   Film,
   Info,
-  Play,
-  Plus,
   RotateCcw,
-  Share2,
+  Smartphone,
   Star,
   Swords,
   Tv,
   X
 } from 'lucide-react';
 import { formatMediaSubtitle, formatTimeMs } from '../../lib/format.js';
-import { advanceKnockoutBracket, createKnockoutBracket } from '../../lib/knockoutBracket.js';
+import {
+  advanceKnockoutBracket,
+  createKnockoutBracket,
+  tallyMatchupVotes
+} from '../../lib/knockoutBracket.js';
 import { getPlexNativeAppUrl, getPlexWebUrl, isMobileClient } from '../../lib/mediaLinks.js';
+import { CoinFlipOverlay } from './CoinFlipOverlay.js';
 import { resolveCardArtworkUrl } from './SwipeDeckStage.js';
 
 interface KnockoutArenaProps {
@@ -33,15 +38,13 @@ interface KnockoutArenaProps {
   serverMachineId?: string;
   serverName?: string;
   subtitle?: string;
+  passPlayers?: Array<{ id: string; name: string }>;
   syncedKnockout?: SwipeKnockoutState | null;
   participants?: Participant[];
   selfParticipantId?: string | null;
   selfRole?: ParticipantRole;
   onSyncedVote?: (ratingKey: string) => void;
   onSyncedTieBreak?: (mode: 'coinflip' | 'pick', ratingKey?: string) => void;
-  onWatchNow?: (item: MediaSummary) => void;
-  onStartWatchParty?: (item: MediaSummary) => void;
-  onQueueItem?: (item: MediaSummary) => void;
   onRestart?: () => void;
   restartLabel?: string;
 }
@@ -221,15 +224,13 @@ export function KnockoutArena({
   serverMachineId,
   serverName,
   subtitle,
+  passPlayers,
   syncedKnockout,
   participants,
   selfParticipantId,
   selfRole,
   onSyncedVote,
   onSyncedTieBreak,
-  onWatchNow,
-  onStartWatchParty,
-  onQueueItem,
   onRestart,
   restartLabel = 'New Deck'
 }: KnockoutArenaProps) {
@@ -243,7 +244,20 @@ export function KnockoutArena({
   const [synopsisSide, setSynopsisSide] = useState<'left' | 'right' | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
 
+  // 3D Coin Flip Animation State (used in both Synced and Pass-the-Phone modes)
+  const [activeCoinFlip, setActiveCoinFlip] = useState<KnockoutCoinFlip | null>(null);
+  const [pendingLocalCoinWinner, setPendingLocalCoinWinner] = useState<string | null>(null);
+  const [localTieBreakMsg, setLocalTieBreakMsg] = useState<string | null>(null);
+  const seenFlipIdRef = useRef<string | null>(null);
+  const syncFlipInitRef = useRef(false);
+
+  // Pass-the-Phone individual voting state
   const isSynced = Boolean(syncedKnockout);
+  const isPassMode = !isSynced && Boolean(passPlayers && passPlayers.length >= 2);
+  const [passPhase, setPassPhase] = useState<'handoff' | 'vote' | 'reveal'>('handoff');
+  const [passVoterIndex, setPassVoterIndex] = useState(0);
+  const [passVotes, setPassVotes] = useState<Record<string, string>>({});
+
   const bracket = syncedKnockout ?? localBracket;
 
   useEffect(() => {
@@ -255,7 +269,37 @@ export function KnockoutArena({
     setLocalBracket(createKnockoutBracket(candidates));
     setPickingKey(null);
     setSynopsisSide(null);
+    setActiveCoinFlip(null);
+    setPendingLocalCoinWinner(null);
+    setLocalTieBreakMsg(null);
+    setPassPhase('handoff');
+    setPassVoterIndex(0);
+    setPassVotes({});
   }, [candidatesKey, isSynced]);
+
+  // Trigger 3D coin flip across all phones when a synced coin flip arrives
+  useEffect(() => {
+    if (!isSynced) {
+      syncFlipInitRef.current = false;
+      seenFlipIdRef.current = null;
+      return;
+    }
+    const flip = syncedKnockout?.lastCoinFlip ?? null;
+    if (!syncFlipInitRef.current) {
+      syncFlipInitRef.current = true;
+      if (flip) {
+        seenFlipIdRef.current = flip.id;
+        if (Date.now() - flip.createdAtMs < 4000) {
+          setActiveCoinFlip(flip);
+        }
+      }
+      return;
+    }
+    if (flip && flip.id !== seenFlipIdRef.current) {
+      seenFlipIdRef.current = flip.id;
+      setActiveCoinFlip(flip);
+    }
+  }, [isSynced, syncedKnockout?.lastCoinFlip]);
 
   useEffect(() => {
     return () => {
@@ -283,11 +327,67 @@ export function KnockoutArena({
 
   useEffect(() => {
     setSynopsisSide(null);
+    setPassPhase('handoff');
+    setPassVoterIndex(0);
+    setPassVotes({});
   }, [activeMatch?.id]);
+
+  const currentPassVoter =
+    isPassMode && passPlayers ? (passPlayers[passVoterIndex] ?? null) : null;
+
+  const passTally = useMemo(() => {
+    if (!isPassMode || !activeMatch) return null;
+    return tallyMatchupVotes(
+      passVotes,
+      activeMatch.left.ratingKey,
+      activeMatch.right.ratingKey
+    );
+  }, [isPassMode, activeMatch, passVotes]);
+
+  const handleTriggerLocalCoinFlip = useCallback(() => {
+    if (!activeMatch || activeCoinFlip) return;
+    const pickLeft = Math.random() < 0.5;
+    const winner = pickLeft ? activeMatch.left : activeMatch.right;
+    const flip: KnockoutCoinFlip = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      leftTitle: activeMatch.left.title,
+      rightTitle: activeMatch.right.title,
+      leftThumb: activeMatch.left.thumb,
+      rightThumb: activeMatch.right.thumb,
+      winnerSide: pickLeft ? 'left' : 'right',
+      winnerTitle: winner.title,
+      triggeredBy: 'Pass Phone Tie-Breaker',
+      createdAtMs: Date.now()
+    };
+    setPendingLocalCoinWinner(winner.ratingKey);
+    setActiveCoinFlip(flip);
+  }, [activeMatch, activeCoinFlip]);
+
+  const handleLocalAdvance = useCallback(
+    (winnerKey: string, tieMessage?: string) => {
+      setLocalTieBreakMsg(tieMessage ?? null);
+      setSynopsisSide(null);
+      setLocalBracket((prev) => advanceKnockoutBracket(prev, winnerKey));
+    },
+    []
+  );
+
+  const handleCoinFlipComplete = useCallback(() => {
+    const flip = activeCoinFlip;
+    const localWinner = pendingLocalCoinWinner;
+    setActiveCoinFlip(null);
+    setPendingLocalCoinWinner(null);
+    if (!isSynced && localWinner) {
+      handleLocalAdvance(
+        localWinner,
+        flip ? `Coin flip picked "${flip.winnerTitle}"!` : undefined
+      );
+    }
+  }, [activeCoinFlip, pendingLocalCoinWinner, isSynced, handleLocalAdvance]);
 
   const handlePick = useCallback(
     (winnerKey: string) => {
-      if (!activeMatch) return;
+      if (!activeMatch || activeCoinFlip) return;
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try {
           navigator.vibrate(15);
@@ -302,9 +402,22 @@ export function KnockoutArena({
         return;
       }
 
+      if (isPassMode && passPlayers && passPhase === 'vote' && currentPassVoter) {
+        setSynopsisSide(null);
+        setPassVotes((prev) => ({ ...prev, [currentPassVoter.id]: winnerKey }));
+        if (passVoterIndex + 1 < passPlayers.length) {
+          setPassVoterIndex(passVoterIndex + 1);
+          setPassPhase('handoff');
+        } else {
+          setPassPhase('reveal');
+        }
+        return;
+      }
+
       if (pickingKey) return;
       setPickingKey(winnerKey);
       setSynopsisSide(null);
+      setLocalTieBreakMsg(null);
 
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
@@ -315,11 +428,25 @@ export function KnockoutArena({
         setLocalBracket((prev) => advanceKnockoutBracket(prev, winnerKey));
       }, 190);
     },
-    [activeMatch, isSynced, onSyncedVote, pickingKey]
+    [
+      activeMatch,
+      activeCoinFlip,
+      isSynced,
+      onSyncedVote,
+      isPassMode,
+      passPlayers,
+      passPhase,
+      currentPassVoter,
+      passVoterIndex,
+      pickingKey
+    ]
   );
 
   useEffect(() => {
-    if (!activeMatch) return;
+    if (!activeMatch || activeCoinFlip) return;
+    if (isPassMode && passPhase !== 'vote') return;
+    if (isSynced && syncedKnockout?.tied) return;
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -337,7 +464,16 @@ export function KnockoutArena({
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
-  }, [activeMatch, handlePick, synopsisSide]);
+  }, [
+    activeMatch,
+    activeCoinFlip,
+    isPassMode,
+    passPhase,
+    isSynced,
+    syncedKnockout?.tied,
+    handlePick,
+    synopsisSide
+  ]);
 
   if (bracket.champion) {
     const champ = bracket.champion;
@@ -356,8 +492,18 @@ export function KnockoutArena({
       ...bracket.eliminatedInSemis.map((item) => ({ label: 'Semifinalist', item }))
     ];
 
+    const displayTieMessage = isSynced
+      ? syncedKnockout?.lastTieBreakMessage
+      : localTieBreakMsg;
+
     return (
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+      <div className="relative flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+        <CoinFlipOverlay
+          flip={activeCoinFlip}
+          roomCode={roomCode}
+          onComplete={handleCoinFlipComplete}
+        />
+
         <div className="rounded-2xl bg-[#101216] border border-white/15 p-4 sm:p-6 space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-semibold uppercase tracking-wider text-[#22C55E]">
@@ -367,9 +513,9 @@ export function KnockoutArena({
             {subtitle && <span className="text-xs text-[#98A0B0]">{subtitle}</span>}
           </div>
 
-          {isSynced && syncedKnockout?.lastTieBreakMessage && (
+          {displayTieMessage && (
             <div className="px-3 py-1.5 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs font-medium text-[#22C55E] text-center">
-              {syncedKnockout.lastTieBreakMessage}
+              {displayTieMessage}
             </div>
           )}
 
@@ -434,77 +580,30 @@ export function KnockoutArena({
           </div>
 
           {/* Winner Action Buttons */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-            {mediaPrimaryLink && !onWatchNow && (
+          {mediaPrimaryLink && (
+            <div className="pt-1 space-y-2.5">
               <a
                 href={mediaPrimaryLink}
                 target={isMobile ? undefined : '_blank'}
                 rel={isMobile ? undefined : 'noreferrer'}
-                className={`flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition ${
-                  !onStartWatchParty && !onQueueItem ? 'sm:col-span-2' : ''
-                }`}
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition"
               >
                 <ExternalLink className="w-4 h-4" />
                 <span>Open in Media App</span>
               </a>
-            )}
 
-            {onWatchNow && (
-              <button
-                type="button"
-                onClick={() => onWatchNow(champ)}
-                className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Watch Here in SyncReel</span>
-              </button>
-            )}
-
-            {onStartWatchParty && (
-              <button
-                type="button"
-                onClick={() => onStartWatchParty(champ)}
-                className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 transition"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>Start Watch Party &amp; Invite</span>
-              </button>
-            )}
-
-            {onQueueItem && (
-              <button
-                type="button"
-                onClick={() => onQueueItem(champ)}
-                className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 transition"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Winner to Queue</span>
-              </button>
-            )}
-
-            {mediaPrimaryLink && onWatchNow && (
-              <a
-                href={mediaPrimaryLink}
-                target={isMobile ? undefined : '_blank'}
-                rel={isMobile ? undefined : 'noreferrer'}
-                className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#07080A] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 transition"
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>Open in Media App</span>
-              </a>
-            )}
-          </div>
-
-          {isMobile && mediaWebUrl && (
-            <div className="text-center">
-              <a
-                href={mediaWebUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[11px] text-[#98A0B0] hover:text-[#F5F7FA] underline underline-offset-2"
-              >
-                Open Web Player instead
-              </a>
+              {isMobile && mediaWebUrl && (
+                <div className="text-center">
+                  <a
+                    href={mediaWebUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] text-[#98A0B0] hover:text-[#F5F7FA] underline underline-offset-2"
+                  >
+                    Open Web Player instead
+                  </a>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -539,15 +638,7 @@ export function KnockoutArena({
                         {formatMediaSubtitle(item)}
                       </p>
                     </div>
-                    {onWatchNow ? (
-                      <button
-                        type="button"
-                        onClick={() => onWatchNow(item)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#181B22] border border-white/10 text-[11px] font-semibold text-[#F5F7FA] hover:border-white/30 shrink-0"
-                      >
-                        Play
-                      </button>
-                    ) : serverMachineId ? (
+                    {serverMachineId && (
                       <a
                         href={
                           isMobile
@@ -561,7 +652,7 @@ export function KnockoutArena({
                         <ExternalLink className="w-3 h-3" />
                         <span>Open</span>
                       </a>
-                    ) : null}
+                    )}
                   </div>
                 );
               })}
@@ -618,10 +709,32 @@ export function KnockoutArena({
       if (voteKey === activeMatch.left.ratingKey) leftVotes += 1;
       else if (voteKey === activeMatch.right.ratingKey) rightVotes += 1;
     }
+  } else if (isPassMode && passPhase === 'reveal' && passTally) {
+    leftVotes = passTally.leftVotes;
+    rightVotes = passTally.rightVotes;
   }
 
+  const activeTieMessage = isSynced
+    ? syncedKnockout?.lastTieBreakMessage
+    : localTieBreakMsg;
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col p-3 sm:p-4 gap-3 overflow-y-auto">
+    <div className="relative flex-1 min-h-0 flex flex-col p-3 sm:p-4 gap-3 overflow-y-auto">
+      <CoinFlipOverlay
+        flip={activeCoinFlip}
+        roomCode={roomCode}
+        onComplete={handleCoinFlipComplete}
+      />
+
+      {/* Zero-Shrink Floating Tie-Break Pill */}
+      {activeTieMessage && (
+        <div className="pointer-events-none absolute top-3 inset-x-4 z-30 flex justify-center">
+          <div className="px-3.5 py-1.5 rounded-full bg-[#101216]/95 border border-[#22C55E]/50 shadow-xl backdrop-blur-md text-xs font-semibold text-[#22C55E] text-center">
+            {activeTieMessage}
+          </div>
+        </div>
+      )}
+
       {/* Tournament Round Header */}
       <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
         <div className="flex items-center gap-2">
@@ -635,6 +748,11 @@ export function KnockoutArena({
         </div>
 
         <div className="flex items-center gap-2">
+          {isPassMode && currentPassVoter && passPhase === 'vote' && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F5F7FA] text-[#07080A] text-[11px] font-bold">
+              {currentPassVoter.name}&apos;s Turn
+            </span>
+          )}
           {bracket.byeItem && (
             <span className="hidden sm:inline text-[11px] px-2 py-0.5 rounded bg-[#101216] border border-white/10 text-[#98A0B0] truncate max-w-[180px]">
               Bye: {bracket.byeItem.title}
@@ -647,131 +765,323 @@ export function KnockoutArena({
         </div>
       </div>
 
-      {/* Synced Live Tie-Break Notice & Voter Status Strip */}
-      {isSynced && syncedKnockout && (
-        <div className="space-y-2 shrink-0">
-          {syncedKnockout.lastTieBreakMessage && (
-            <div className="px-3 py-1.5 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs font-medium text-[#22C55E] text-center">
-              {syncedKnockout.lastTieBreakMessage}
-            </div>
-          )}
+      {/* Voter Status Strip (never alters poster height on ties — tie prompt floats over grid) */}
+      {isSynced && syncedKnockout && participants && participants.length > 0 && (
+        <div className="flex items-center justify-center gap-1.5 flex-wrap shrink-0">
+          {participants.map((p) => {
+            const hasVoted = Boolean(syncedKnockout.votesByParticipantId[p.id]);
+            return (
+              <span
+                key={p.id}
+                className={`text-[11px] px-2.5 py-0.5 rounded-full border font-medium whitespace-nowrap ${
+                  hasVoted
+                    ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
+                    : 'bg-[#101216] border-white/10 text-[#98A0B0]'
+                }`}
+              >
+                {p.name} {hasVoted ? '✓' : 'waiting…'}
+              </span>
+            );
+          })}
+        </div>
+      )}
 
-          {participants && participants.length > 0 && (
-            <div className="flex items-center justify-center gap-1.5 flex-wrap">
-              {participants.map((p) => {
-                const hasVoted = Boolean(syncedKnockout.votesByParticipantId[p.id]);
-                return (
-                  <span
-                    key={p.id}
-                    className={`text-[11px] px-2.5 py-0.5 rounded-full border font-medium whitespace-nowrap ${
-                      hasVoted
-                        ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
-                        : 'bg-[#101216] border-white/10 text-[#98A0B0]'
-                    }`}
-                  >
-                    {p.name} {hasVoted ? '✓' : 'waiting…'}
-                  </span>
-                );
-              })}
-            </div>
-          )}
+      {isPassMode && passPlayers && passPhase !== 'handoff' && (
+        <div className="flex items-center justify-center gap-1.5 flex-wrap shrink-0">
+          {passPlayers.map((p, idx) => {
+            const voted = Boolean(passVotes[p.id]);
+            const isCurrent = passPhase === 'vote' && idx === passVoterIndex;
+            return (
+              <span
+                key={p.id}
+                className={`text-[11px] px-2.5 py-0.5 rounded-full border font-medium whitespace-nowrap ${
+                  voted
+                    ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
+                    : isCurrent
+                      ? 'bg-[#F5F7FA] border-[#F5F7FA] text-[#07080A] font-semibold'
+                      : 'bg-[#101216] border-white/10 text-[#98A0B0]'
+                }`}
+              >
+                {p.name} {voted ? '✓' : isCurrent ? 'voting' : 'waiting'}
+              </span>
+            );
+          })}
+        </div>
+      )}
 
-          {syncedKnockout.tied && (
-            <div className="p-3 rounded-xl bg-[#101216] border border-white/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="text-xs font-semibold text-[#F5F7FA]">
-                It&apos;s a tie on this 1v1 showdown.
+      {/* Main Matchup Area: Pass-the-Phone Handoff Screen OR 1v1 Head-to-Head VS Grid */}
+      {isPassMode && passPhase === 'handoff' && currentPassVoter ? (
+        <div className="flex-1 min-h-0 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#101216] border border-white/12 p-6 text-center space-y-5">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-[#181B22] border border-white/12 flex items-center justify-center text-[#F5F7FA]">
+              <Smartphone className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-[#98A0B0]">
+                {bracket.roundTitle} • Voter {passVoterIndex + 1} of {passPlayers!.length}
+              </p>
+              <h2 className="font-display text-2xl font-bold text-[#F5F7FA] tracking-tight">
+                Pass to {currentPassVoter.name}
+              </h2>
+              <p className="text-xs text-[#98A0B0] leading-relaxed">
+                Pick your winner between{' '}
+                <span className="font-semibold text-[#F5F7FA]">{activeMatch.left.title}</span> and{' '}
+                <span className="font-semibold text-[#F5F7FA]">{activeMatch.right.title}</span> —
+                votes stay hidden until everyone picks.
+              </p>
+            </div>
+            {passPlayers && passPlayers.length > 0 && (
+              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                {passPlayers.map((p, idx) => {
+                  const voted = Boolean(passVotes[p.id]);
+                  const nextUp = idx === passVoterIndex;
+                  return (
+                    <span
+                      key={p.id}
+                      className={`text-[11px] px-2.5 py-0.5 rounded-full border font-medium ${
+                        voted
+                          ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
+                          : nextUp
+                            ? 'bg-white/10 border-white/25 text-[#F5F7FA]'
+                            : 'bg-[#07080A] border-white/10 text-[#5C6475]'
+                      }`}
+                    >
+                      {p.name} {voted ? '✓' : nextUp ? 'up next' : ''}
+                    </span>
+                  );
+                })}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSyncedTieBreak?.('coinflip')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition"
-                >
-                  <Dices className="w-3.5 h-3.5" />
-                  <span>Flip a Coin (50/50)</span>
-                </button>
-                {selfRole === 'host' && (
-                  <>
+            )}
+            <button
+              type="button"
+              onClick={() => setPassPhase('vote')}
+              className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] font-bold text-sm hover:bg-white transition"
+            >
+              <span>I&apos;m {currentPassVoter.name} — Vote</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="relative flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+          <ContenderCard
+            item={activeMatch.left}
+            roomCode={roomCode}
+            sideLabel="← Option A"
+            selected={
+              isSynced
+                ? myVotedKey === activeMatch.left.ratingKey
+                : isPassMode
+                  ? false
+                  : pickingKey === activeMatch.left.ratingKey
+            }
+            selectedLabel={isSynced ? 'YOUR VOTE' : 'WINNER'}
+            voteCount={leftVotes}
+            ctaLabel={
+              isSynced
+                ? myVotedKey === activeMatch.left.ratingKey
+                  ? 'Your Pick ✓'
+                  : 'Vote Option A'
+                : isPassMode
+                  ? 'Pick Option A'
+                  : 'Choose Option A'
+            }
+            disabled={(!isSynced && Boolean(pickingKey)) || (isPassMode && passPhase !== 'vote')}
+            showSynopsis={synopsisSide === 'left'}
+            onToggleSynopsis={() => setSynopsisSide((s) => (s === 'left' ? null : 'left'))}
+            onPick={() => handlePick(activeMatch.left.ratingKey)}
+          />
+
+          {/* Floating VS Badge */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-[#07080A] border border-white/25 text-[#F5F7FA] font-display font-bold text-xs tracking-wider flex items-center justify-center"
+          >
+            VS
+          </div>
+
+          <ContenderCard
+            item={activeMatch.right}
+            roomCode={roomCode}
+            sideLabel="Option B →"
+            selected={
+              isSynced
+                ? myVotedKey === activeMatch.right.ratingKey
+                : isPassMode
+                  ? false
+                  : pickingKey === activeMatch.right.ratingKey
+            }
+            selectedLabel={isSynced ? 'YOUR VOTE' : 'WINNER'}
+            voteCount={rightVotes}
+            ctaLabel={
+              isSynced
+                ? myVotedKey === activeMatch.right.ratingKey
+                  ? 'Your Pick ✓'
+                  : 'Vote Option B'
+                : isPassMode
+                  ? 'Pick Option B'
+                  : 'Choose Option B'
+            }
+            disabled={(!isSynced && Boolean(pickingKey)) || (isPassMode && passPhase !== 'vote')}
+            showSynopsis={synopsisSide === 'right'}
+            onToggleSynopsis={() => setSynopsisSide((s) => (s === 'right' ? null : 'right'))}
+            onPick={() => handlePick(activeMatch.right.ratingKey)}
+          />
+
+          {/* Zero-Shrink Floating Multi-Phone Tie-Breaker Overlay */}
+          {isSynced && syncedKnockout?.tied && (
+            <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs rounded-2xl">
+              <div className="w-full max-w-sm rounded-2xl bg-[#101216] border border-white/20 p-5 text-center space-y-4 shadow-2xl">
+                <div className="space-y-1">
+                  <h3 className="font-display text-lg font-bold text-[#F5F7FA]">
+                    It&apos;s a Tie!
+                  </h3>
+                  <p className="text-xs text-[#98A0B0]">
+                    Equal votes for {activeMatch.left.title} and {activeMatch.right.title}.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSyncedTieBreak?.('coinflip')}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition"
+                  >
+                    <Dices className="w-4 h-4" />
+                    <span>Flip a Coin (50/50)</span>
+                  </button>
+                  {selfRole === 'host' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSyncedTieBreak?.('pick', activeMatch.left.ratingKey)}
+                        className="px-3 py-2 rounded-xl bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 truncate"
+                      >
+                        Pick {activeMatch.left.title}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSyncedTieBreak?.('pick', activeMatch.right.ratingKey)}
+                        className="px-3 py-2 rounded-xl bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 truncate"
+                      >
+                        Pick {activeMatch.right.title}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Pass-the-Phone Vote Reveal / Tie-Break Overlay */}
+          {isPassMode && passPhase === 'reveal' && passTally && (
+            <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs rounded-2xl">
+              <div className="w-full max-w-sm rounded-2xl bg-[#101216] border border-white/20 p-5 text-center space-y-4 shadow-2xl">
+                <div className="space-y-1">
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-[#98A0B0]">
+                    Vote Results
+                  </p>
+                  <h3 className="font-display text-lg font-bold text-[#F5F7FA]">
+                    {passTally.tied
+                      ? `It's a Tie (${passTally.leftVotes}–${passTally.rightVotes})!`
+                      : `${
+                          passTally.winnerKey === activeMatch.left.ratingKey
+                            ? activeMatch.left.title
+                            : activeMatch.right.title
+                        } wins (${Math.max(passTally.leftVotes, passTally.rightVotes)}–${Math.min(
+                          passTally.leftVotes,
+                          passTally.rightVotes
+                        )})`}
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-left">
+                  <div className="p-2.5 rounded-xl bg-[#07080A] border border-white/10 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-mono uppercase text-[#98A0B0]">
+                        Option A
+                      </span>
+                      <span className="text-xs font-bold text-[#F5F7FA]">
+                        {passTally.leftVotes}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-[#F5F7FA] truncate">
+                      {activeMatch.left.title}
+                    </p>
+                    <p className="text-[10px] text-[#98A0B0] truncate">
+                      {passTally.leftVoterIds
+                        .map((id) => passPlayers?.find((p) => p.id === id)?.name)
+                        .filter(Boolean)
+                        .join(', ') || 'No votes'}
+                    </p>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-[#07080A] border border-white/10 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-mono uppercase text-[#98A0B0]">
+                        Option B
+                      </span>
+                      <span className="text-xs font-bold text-[#F5F7FA]">
+                        {passTally.rightVotes}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-[#F5F7FA] truncate">
+                      {activeMatch.right.title}
+                    </p>
+                    <p className="text-[10px] text-[#98A0B0] truncate">
+                      {passTally.rightVoterIds
+                        .map((id) => passPlayers?.find((p) => p.id === id)?.name)
+                        .filter(Boolean)
+                        .join(', ') || 'No votes'}
+                    </p>
+                  </div>
+                </div>
+
+                {passTally.tied ? (
+                  <div className="flex flex-col gap-2">
                     <button
                       type="button"
-                      onClick={() => onSyncedTieBreak?.('pick', activeMatch.left.ratingKey)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30"
+                      onClick={handleTriggerLocalCoinFlip}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition"
                     >
-                      Pick Option A
+                      <Dices className="w-4 h-4" />
+                      <span>Flip a Coin (50/50)</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onSyncedTieBreak?.('pick', activeMatch.right.ratingKey)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30"
-                    >
-                      Pick Option B
-                    </button>
-                  </>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleLocalAdvance(activeMatch.left.ratingKey)}
+                        className="px-3 py-2 rounded-xl bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 truncate"
+                      >
+                        Pick {activeMatch.left.title}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLocalAdvance(activeMatch.right.ratingKey)}
+                        className="px-3 py-2 rounded-xl bg-[#181B22] border border-white/10 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 truncate"
+                      >
+                        Pick {activeMatch.right.title}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (passTally.winnerKey) {
+                        handleLocalAdvance(passTally.winnerKey);
+                      }
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] text-xs font-bold hover:bg-white transition"
+                  >
+                    <span>Continue</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
                 )}
               </div>
             </div>
           )}
         </div>
       )}
-
-      {/* 1v1 Head-to-Head VS Grid */}
-      <div className="relative flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-        <ContenderCard
-          item={activeMatch.left}
-          roomCode={roomCode}
-          sideLabel="← Option A"
-          selected={
-            isSynced
-              ? myVotedKey === activeMatch.left.ratingKey
-              : pickingKey === activeMatch.left.ratingKey
-          }
-          selectedLabel={isSynced ? 'YOUR VOTE' : 'WINNER'}
-          voteCount={leftVotes}
-          ctaLabel={
-            isSynced
-              ? myVotedKey === activeMatch.left.ratingKey
-                ? 'Your Pick ✓'
-                : 'Vote Option A'
-              : 'Choose Option A'
-          }
-          disabled={!isSynced && Boolean(pickingKey)}
-          showSynopsis={synopsisSide === 'left'}
-          onToggleSynopsis={() => setSynopsisSide((s) => (s === 'left' ? null : 'left'))}
-          onPick={() => handlePick(activeMatch.left.ratingKey)}
-        />
-
-        {/* Floating VS Badge */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-[#07080A] border border-white/25 text-[#F5F7FA] font-display font-bold text-xs tracking-wider flex items-center justify-center"
-        >
-          VS
-        </div>
-
-        <ContenderCard
-          item={activeMatch.right}
-          roomCode={roomCode}
-          sideLabel="Option B →"
-          selected={
-            isSynced
-              ? myVotedKey === activeMatch.right.ratingKey
-              : pickingKey === activeMatch.right.ratingKey
-          }
-          selectedLabel={isSynced ? 'YOUR VOTE' : 'WINNER'}
-          voteCount={rightVotes}
-          ctaLabel={
-            isSynced
-              ? myVotedKey === activeMatch.right.ratingKey
-                ? 'Your Pick ✓'
-                : 'Vote Option B'
-              : 'Choose Option B'
-          }
-          disabled={!isSynced && Boolean(pickingKey)}
-          showSynopsis={synopsisSide === 'right'}
-          onToggleSynopsis={() => setSynopsisSide((s) => (s === 'right' ? null : 'right'))}
-          onPick={() => handlePick(activeMatch.right.ratingKey)}
-        />
-      </div>
 
       <p className="text-center text-[11px] text-[#5C6475] shrink-0">
         {isSynced ? (
@@ -780,6 +1090,14 @@ export function KnockoutArena({
             <span className="font-mono text-[#98A0B0]">→</span>) to vote live — advances
             automatically on majority
           </>
+        ) : isPassMode ? (
+          passPhase === 'handoff' ? (
+            <>Pass the phone so each person votes privately</>
+          ) : passPhase === 'vote' ? (
+            <>Tap a poster to cast {currentPassVoter?.name}&apos;s private vote</>
+          ) : (
+            <>Review the group tally or flip a coin to advance</>
+          )
         ) : (
           <>
             Tap a poster (or press <span className="font-mono text-[#98A0B0]">←</span> /{' '}

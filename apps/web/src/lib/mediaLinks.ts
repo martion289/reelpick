@@ -1,4 +1,4 @@
-import type { MediaSummary } from '@syncreel/shared';
+import type { MediaSummary } from '@reelpick/shared';
 
 /** Build the universal Plex Web details URL for a media item. */
 export function getPlexWebUrl(serverMachineId: string, ratingKey: string): string {

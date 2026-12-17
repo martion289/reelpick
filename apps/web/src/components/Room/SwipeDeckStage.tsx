@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { MediaSummary } from '@syncreel/shared';
+import type { MediaSummary } from '@reelpick/shared';
 import { Film, Heart, Info, Sparkles, Star, Tv, X } from 'lucide-react';
 import {
   formatMediaSubtitle,
@@ -572,7 +572,9 @@ export function SwipeDeckStage({
               </button>
             </div>
 
-            {footerSlot}
+            {footerSlot && (
+              <div className="min-h-[44px] flex items-center justify-center">{footerSlot}</div>
+            )}
           </div>
         </>
       ) : (

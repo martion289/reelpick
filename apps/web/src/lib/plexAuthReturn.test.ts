@@ -62,13 +62,13 @@ describe('plexAuthReturn', () => {
 
     expect(consumed).toEqual({ pinId: 4242, fromRedirect: true });
     expect(replacedUrl).toBe('/swipe?category=unwatched#deck');
-    expect(storage.getItem('syncreel_pending_auth_pin')).toBeNull();
+    expect(storage.getItem('reelpick_pending_auth_pin')).toBeNull();
   });
 
   it('falls back to fresh sessionStorage PIN when URL param is absent and ignores expired entries', () => {
     const storage = createMemoryStorage();
     storage.setItem(
-      'syncreel_pending_auth_pin',
+      'reelpick_pending_auth_pin',
       JSON.stringify({ pinId: 777, savedAt: 1_000_000 })
     );
 
@@ -79,10 +79,10 @@ describe('plexAuthReturn', () => {
       now: 1_000_000 + 60_000
     });
     expect(fresh).toEqual({ pinId: 777, fromRedirect: false });
-    expect(storage.getItem('syncreel_pending_auth_pin')).toBeNull();
+    expect(storage.getItem('reelpick_pending_auth_pin')).toBeNull();
 
     storage.setItem(
-      'syncreel_pending_setup_pin',
+      'reelpick_pending_setup_pin',
       JSON.stringify({ pinId: 888, savedAt: 1_000_000 })
     );
     const expired = consumeReturnedAuthPin('setup', {

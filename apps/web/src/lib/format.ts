@@ -1,4 +1,4 @@
-import type { MediaSummary } from '@syncreel/shared';
+import type { MediaSummary } from '@reelpick/shared';
 
 export function formatTimeMs(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));

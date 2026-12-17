@@ -5,16 +5,7 @@ import type {
   ParticipantRole,
   RoomSnapshot,
   ServerEvent
-} from '@syncreel/shared';
-import { getPreviewGuestToken, isGuestPreviewTab } from '../lib/api.js';
-import { useClockSync } from './useClockSync.js';
-
-export interface FloatingReaction {
-  id: string;
-  emoji: string;
-  participantName: string;
-  xPercent: number;
-}
+} from '@reelpick/shared';
 
 export interface RoomNotice {
   id: string;
@@ -27,14 +18,12 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [selfParticipantId, setSelfParticipantId] = useState<string | null>(null);
   const [selfRole, setSelfRole] = useState<ParticipantRole>('guest');
-  const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [notices, setNotices] = useState<RoomNotice[]>([]);
   const [swipeMatchBanner, setSwipeMatchBanner] = useState<MediaSummary | null>(null);
   const [kickedReason, setKickedReason] = useState<string | null>(null);
   const [socketError, setSocketError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const { clockOffsetMs, recordPong, resetClockSync } = useClockSync();
 
   const pushNotice = useCallback((level: 'info' | 'warning', message: string) => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -57,18 +46,12 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
     let cancelled = false;
     let reconnectAttempt = 0;
     let reconnectTimer: number | null = null;
-    let pingTimer: number | null = null;
+    let keepAliveTimer: number | null = null;
 
     const connect = () => {
       if (cancelled) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const params = new URLSearchParams({ room: roomCode });
-      if (isGuestPreviewTab()) {
-        params.set('asGuest', '1');
-        const gt = getPreviewGuestToken(roomCode);
-        if (gt) params.set('guestToken', gt);
-      }
-
       const url = `${proto}//${window.location.host}/ws?${params.toString()}`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
@@ -81,21 +64,6 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
         reconnectAttempt = 0;
         setConnected(true);
         setSocketError(null);
-        resetClockSync();
-
-        for (let i = 0; i < 3; i++) {
-          setTimeout(() => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'clock:ping', clientSendMs: Date.now() }));
-            }
-          }, i * 250);
-        }
-
-        pingTimer = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'clock:ping', clientSendMs: Date.now() }));
-          }
-        }, 15_000);
       };
 
       ws.onmessage = (msg) => {
@@ -107,53 +75,13 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
         }
 
         switch (evt.type) {
-          case 'clock:pong':
-            recordPong(evt.clientSendMs, evt.serverTimeMs);
-            break;
           case 'room:snapshot':
             setSnapshot(evt.snapshot);
             setSelfParticipantId(evt.selfParticipantId);
             setSelfRole(evt.selfRole);
             break;
-          case 'playback:sync':
-            setSnapshot((prev) => (prev ? { ...prev, playback: evt.playback } : prev));
-            break;
           case 'room:participants':
             setSnapshot((prev) => (prev ? { ...prev, participants: evt.participants } : prev));
-            break;
-          case 'room:mediaChanged':
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    currentMedia: evt.media,
-                    playback: evt.playback,
-                    queue: evt.queue
-                  }
-                : prev
-            );
-            break;
-          case 'room:queueUpdated':
-            setSnapshot((prev) => (prev ? { ...prev, queue: evt.queue } : prev));
-            break;
-          case 'room:settingsUpdated':
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    hostOnlyControl: evt.hostOnlyControl,
-                    name: evt.name,
-                    streamMode: evt.streamMode,
-                    ecoQuality: evt.ecoQuality
-                  }
-                : prev
-            );
-            break;
-          case 'poll:updated':
-            setSnapshot((prev) => (prev ? { ...prev, poll: evt.poll } : prev));
-            break;
-          case 'ready:updated':
-            setSnapshot((prev) => (prev ? { ...prev, readyCheck: evt.readyCheck } : prev));
             break;
           case 'swipe:updated':
             setSnapshot((prev) =>
@@ -169,10 +97,9 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
             break;
           case 'swipe:match':
             setSwipeMatchBanner(evt.media);
-            pushNotice('info', `Match! "${evt.media.title}" added to Shortlist`);
             window.setTimeout(() => {
               setSwipeMatchBanner((cur) => (cur?.ratingKey === evt.media.ratingKey ? null : cur));
-            }, 4000);
+            }, 3500);
             break;
           case 'room:kicked':
             setKickedReason(evt.reason);
@@ -180,32 +107,6 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
           case 'room:notice':
             pushNotice(evt.level, evt.message);
             break;
-          case 'chat:message':
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    chatHistory: [...prev.chatHistory.slice(-99), evt.message]
-                  }
-                : prev
-            );
-            break;
-          case 'chat:reaction': {
-            const xPercent = 12 + Math.floor(Math.random() * 76);
-            setReactions((prev) => [
-              ...prev.slice(-14),
-              {
-                id: evt.id,
-                emoji: evt.emoji,
-                participantName: evt.participantName,
-                xPercent
-              }
-            ]);
-            setTimeout(() => {
-              setReactions((prev) => prev.filter((r) => r.id !== evt.id));
-            }, 2600);
-            break;
-          }
           case 'error':
             pushNotice('warning', evt.message);
             break;
@@ -213,20 +114,20 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
       };
 
       ws.onclose = (closeEvt) => {
-        if (pingTimer !== null) {
-          clearInterval(pingTimer);
-          pingTimer = null;
+        if (keepAliveTimer !== null) {
+          clearInterval(keepAliveTimer);
+          keepAliveTimer = null;
         }
         setConnected(false);
         wsRef.current = null;
 
         if (cancelled) return;
         if (closeEvt.code === 4008 || closeEvt.code === 4009) {
-          setKickedReason(closeEvt.reason || 'You were removed from this room.');
+          setKickedReason(closeEvt.reason || 'You were removed from this session.');
           return;
         }
         if (closeEvt.code === 4003 || closeEvt.code === 4004) {
-          setSocketError(closeEvt.reason || 'Room access denied or expired.');
+          setSocketError(closeEvt.reason || 'Session access denied or expired.');
           return;
         }
 
@@ -240,20 +141,18 @@ export function useRoomSocket(roomCode: string, enabled: boolean) {
 
     return () => {
       cancelled = true;
-      if (pingTimer !== null) clearInterval(pingTimer);
+      if (keepAliveTimer !== null) clearInterval(keepAliveTimer);
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [enabled, roomCode, pushNotice, recordPong, resetClockSync]);
+  }, [enabled, roomCode, pushNotice]);
 
   return {
     connected,
     snapshot,
     selfParticipantId,
     selfRole,
-    clockOffsetMs,
-    reactions,
     notices,
     swipeMatchBanner,
     kickedReason,

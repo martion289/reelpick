@@ -1,6 +1,6 @@
 {
-  "name": "@syncreel/web",
-  "version": "1.0.0",
+  "name": "@reelpick/web",
+  "version": "3.0.0",
   "type": "module",
   "private": true,
   "scripts": {
@@ -10,8 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@syncreel/shared": "*",
-    "hls.js": "^1.5.18",
+    "@reelpick/shared": "*",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

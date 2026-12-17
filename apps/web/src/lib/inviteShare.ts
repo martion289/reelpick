@@ -4,15 +4,15 @@ const ADJECTIVES = [
   'popcorn',
   'velvet',
   'midnight',
-  'golden',
-  'cozy',
-  'neon',
   'silver',
+  'cozy',
   'starlight',
   'friday',
   'couch',
   'twilight',
-  'cosmic'
+  'cosmic',
+  'matinee',
+  'indigo'
 ];
 
 const NOUNS = [
@@ -23,14 +23,14 @@ const NOUNS = [
   'screen',
   'ticket',
   'club',
-  'party',
-  'matinee',
+  'pick',
+  'feature',
   'show',
   'theater',
   'house'
 ];
 
-const PIN_SESSION_PREFIX = 'syncreel_room_pin_';
+const PIN_SESSION_PREFIX = 'reelpick_session_pin_';
 
 export function generateFunRoomSlug(randFn: () => number = Math.random): string {
   const clampUnit = (v: number) => Math.min(0.999999999, Math.max(0, v));
@@ -43,22 +43,18 @@ export interface BuildInviteMessageInput {
   roomName: string;
   roomCode: string;
   inviteUrl: string;
-  mediaTitle?: string | null;
   pin?: string | null;
   includePin?: boolean;
 }
 
 export function buildInviteMessage(params: BuildInviteMessageInput): string {
-  const { roomName, roomCode, inviteUrl, mediaTitle, pin, includePin = false } = params;
-  const lines = [`🍿 Join "${roomName.trim() || 'Movie Night'}" on SyncReel!`];
-  if (mediaTitle?.trim()) {
-    lines.push(`Now playing: ${mediaTitle.trim()}`);
-  }
-  lines.push(
-    'No account needed — tap to watch in sync:',
+  const { roomName, roomCode, inviteUrl, pin, includePin = false } = params;
+  const lines = [
+    `🍿 Join "${roomName.trim() || 'Movie Night'}" on ReelPick!`,
+    'No account needed — tap to swipe & pick what we watch:',
     inviteUrl,
-    `Room code: ${roomCode}`
-  );
+    `Session code: ${roomCode}`
+  ];
   if (includePin && pin?.trim()) {
     lines.push(`PIN: ${pin.trim()}`);
   }
@@ -88,7 +84,7 @@ export function buildShareChannelUrls(params: {
     whatsapp: `https://wa.me/?text=${encodeURIComponent(message)}`,
     sms: `sms:?&body=${encodeURIComponent(message)}`,
     telegram: `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(telegramText || message)}`,
-    email: `mailto:?subject=${encodeURIComponent(`Watch "${roomName}" together on SyncReel`)}&body=${encodeURIComponent(message)}`
+    email: `mailto:?subject=${encodeURIComponent(`Pick a movie for "${roomName}" on ReelPick`)}&body=${encodeURIComponent(message)}`
   };
 }
 

@@ -25,9 +25,6 @@ export interface StoredFriendAuth {
 
 export interface PersistedSettings {
   allowPlexFriends: boolean;
-  webhookUrl: string;
-  webhookAutoNotify: boolean;
-  defaultHostOnlyControl: boolean;
 }
 
 interface CipherBlob {
@@ -154,10 +151,7 @@ export class StateStorage {
   getSettings(): PersistedSettings {
     const s = this.cache.settings ?? {};
     return {
-      allowPlexFriends: s.allowPlexFriends ?? true,
-      webhookUrl: s.webhookUrl ?? '',
-      webhookAutoNotify: s.webhookAutoNotify ?? false,
-      defaultHostOnlyControl: s.defaultHostOnlyControl ?? this.cache.roomDefaults?.hostOnlyControl ?? false
+      allowPlexFriends: s.allowPlexFriends ?? true
     };
   }
 

@@ -5,21 +5,28 @@ import type {
   PlexGenre,
   PlexLibrarySection,
   SoloDeckCategory
-} from '@syncreel/shared';
-import { SOLO_DECK_CATEGORIES } from '@syncreel/shared';
+} from '@reelpick/shared';
+import {
+  findSeasonalGenre,
+  SOLO_DECK_CATEGORIES
+} from '@reelpick/shared';
 import {
   ArrowRight,
   ChevronDown,
+  Download,
   Film,
   Loader2,
   LogOut,
   Plus,
   QrCode,
+  Shield,
+  Shuffle,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
   Swords,
   Trash2,
+  Tv,
   User,
   Users,
   X
@@ -33,12 +40,15 @@ import {
   savePendingAuthPin,
   type ReturnedAuthPin
 } from '../lib/plexAuthReturn.js';
+import { usePwaInstall } from '../hooks/usePwaInstall.js';
+import { AdminModal } from '../components/Admin/AdminModal.js';
 import { DeckBuilderControls } from '../components/Room/DeckBuilderControls.js';
+import { FestiveOverlay } from '../components/Room/FestiveOverlay.js';
 import { KnockoutArena } from '../components/Room/KnockoutArena.js';
 import { SwipeDeckStage } from '../components/Room/SwipeDeckStage.js';
 
 type PickerMode = 'solo' | 'pass' | 'multi';
-type PickerStage = 'swipe' | 'handoff' | 'knockout';
+type PickerStage = 'welcome' | 'swipe' | 'handoff' | 'knockout';
 
 interface PlayerTurnState {
   id: string;
@@ -72,8 +82,9 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
 
   // Active live session state
   const [activeMode, setActiveMode] = useState<PickerMode>('solo');
-  const [activeDeckLabel, setActiveDeckLabel] = useState<string>('Unwatched Gems');
-  const [stage, setStage] = useState<PickerStage>('swipe');
+  const [activeDeckLabel, setActiveDeckLabel] = useState<string>('Films · Unwatched Gems');
+  const [activeGenre, setActiveGenre] = useState<string | null>(null);
+  const [stage, setStage] = useState<PickerStage>('welcome');
 
   // Slide-up / centered Filter Sheet draft state
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -83,7 +94,7 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
   const [genres, setGenres] = useState<PlexGenre[]>([]);
   const [loadingGenres, setLoadingGenres] = useState(false);
   const [category, setCategory] = useState<SoloDeckCategory>('unwatched');
-  const [libraryFilter, setLibraryFilter] = useState<string>('all');
+  const [libraryFilter, setLibraryFilter] = useState<string>('movie');
   const [selectedGenre, setSelectedGenre] = useState<string>('');
   const [unwatchedOnly, setUnwatchedOnly] = useState<boolean>(true);
   const [deckSize, setDeckSize] = useState<number>(20);
@@ -99,7 +110,8 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
   const [activePlayerIndex, setActivePlayerIndex] = useState(0);
   const [knockoutCandidates, setKnockoutCandidates] = useState<MediaSummary[]>([]);
   const [knockoutSubtitle, setKnockoutSubtitle] = useState<string>('');
-  const [launchingRoom, setLaunchingRoom] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const { canPromptInstall, promptInstall } = usePwaInstall();
 
   const autoDealtRef = useRef(false);
 
@@ -177,14 +189,21 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
           return;
         }
 
-        const label = opts.nextGenre
+        const topicLabel = opts.nextGenre
           ? opts.nextGenre
           : SOLO_DECK_CATEGORIES.find((c) => c.id === opts.nextCategory)?.label ?? 'Deck';
+        const formatPrefix =
+          opts.nextLibraryFilter === 'show' ||
+          sections.find((s) => s.key === opts.nextLibraryFilter)?.type === 'show'
+            ? 'TV'
+            : 'Films';
+        const label = `${formatPrefix} · ${topicLabel}`;
 
         setServerMeta({ machineId: res.serverMachineId, name: res.serverName });
         setDeck(res.items);
         setActiveMode(opts.nextMode);
         setActiveDeckLabel(label);
+        setActiveGenre(opts.nextGenre);
         setKnockoutCandidates([]);
 
         const keys = res.items.map((i) => i.ratingKey);
@@ -212,10 +231,10 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
         setLoadingDeck(false);
       }
     },
-    []
+    [sections]
   );
 
-  // Instant Swipe Canvas: auto-deal Unwatched Gems as soon as signed in
+  // Load library sections when signed in (stay on initial Films vs TV welcome screen)
   useEffect(() => {
     if (!user) {
       autoDealtRef.current = false;
@@ -226,25 +245,19 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
       prev[0] === 'Player 1' ? [user.username, ...prev.slice(1)] : prev
     );
 
-    api
-      .getLibraries()
-      .then((r) => setSections(r.sections))
-      .catch(() => undefined);
-
     if (!autoDealtRef.current) {
       autoDealtRef.current = true;
-      void dealLocalDeck({
-        nextMode: 'solo',
-        nextCategory: 'unwatched',
-        nextLibraryFilter: 'all',
-        nextGenre: null,
-        nextUnwatchedOnly: true,
-        nextDeckSize: 20,
-        nextPlayerNames: [user.username, 'Player 2'],
-        username: user.username
-      });
+      api
+        .getLibraries()
+        .then((r) => {
+          setSections(r.sections);
+          const hasMovies = r.sections.some((s) => s.type === 'movie');
+          const hasShows = r.sections.some((s) => s.type === 'show');
+          if (!hasMovies && hasShows) setLibraryFilter('show');
+        })
+        .catch(() => undefined);
     }
-  }, [user, dealLocalDeck]);
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
@@ -254,7 +267,7 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
       .then((r) => {
         setGenres(r.genres);
         setSelectedGenre((prev) =>
-          prev && !r.genres.some((g) => g.title === prev) ? '' : prev
+          prev && !findSeasonalGenre(prev) && !r.genres.some((g) => g.title === prev) ? '' : prev
         );
       })
       .catch(() => setGenres([]))
@@ -274,6 +287,47 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
     }
   };
 
+  const handleStartRandomDeck = async () => {
+    setDeckError(null);
+    if (mode === 'multi') {
+      setLoadingDeck(true);
+      try {
+        const created = await api.createRoom({
+          name: 'Movie Night Picker',
+          autoStartSwipe: {
+            category: 'wildcard',
+            libraryFilter,
+            genre: null,
+            unwatchedOnly: true,
+            deckSize
+          }
+        });
+        try {
+          sessionStorage.setItem(`reelpick_host_created_${created.code.toLowerCase()}`, '1');
+        } catch {
+          // Ignore storage issues
+        }
+        onNavigate(`/session/${created.code}?invite=1`);
+      } catch (err) {
+        setDeckError(err instanceof Error ? err.message : 'Could not create session');
+      } finally {
+        setLoadingDeck(false);
+      }
+      return;
+    }
+
+    await dealLocalDeck({
+      nextMode: mode,
+      nextCategory: 'wildcard',
+      nextLibraryFilter: libraryFilter,
+      nextGenre: null,
+      nextUnwatchedOnly: true,
+      nextDeckSize: deckSize,
+      nextPlayerNames: playerNames,
+      username: user?.username
+    });
+  };
+
   const handleApplyFilters = async () => {
     setDeckError(null);
     const effectiveCategory: SoloDeckCategory = selectedGenre ? 'wildcard' : category;
@@ -283,8 +337,7 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
       setLoadingDeck(true);
       try {
         const created = await api.createRoom({
-          name: 'IRL Movie Picker',
-          purpose: 'picker',
+          name: 'Movie Night Picker',
           autoStartSwipe: {
             category: effectiveCategory,
             libraryFilter,
@@ -294,11 +347,11 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
           }
         });
         try {
-          sessionStorage.setItem(`syncreel_host_created_${created.code.toLowerCase()}`, '1');
+          sessionStorage.setItem(`reelpick_host_created_${created.code.toLowerCase()}`, '1');
         } catch {
           // Ignore storage issues
         }
-        onNavigate(`/room/${created.code}?invite=1`);
+        onNavigate(`/session/${created.code}?invite=1`);
       } catch (err) {
         setDeckError(err instanceof Error ? err.message : 'Could not create session');
       } finally {
@@ -397,26 +450,6 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
     }
   };
 
-  const launchRoomWithWinner = async (item: MediaSummary) => {
-    setLaunchingRoom(true);
-    try {
-      const created = await api.createRoom({
-        name: item.title,
-        initialRatingKey: item.ratingKey
-      });
-      try {
-        sessionStorage.setItem(`syncreel_host_created_${created.code.toLowerCase()}`, '1');
-      } catch {
-        // Ignore storage errors
-      }
-      onNavigate(`/room/${created.code}?invite=1`);
-    } catch (err) {
-      setDeckError(err instanceof Error ? err.message : 'Unable to launch room');
-    } finally {
-      setLaunchingRoom(false);
-    }
-  };
-
   const remainingForActivePlayer = useMemo(() => {
     if (!activePlayer) return [];
     const byKey = new Map(deck.map((d) => [d.ratingKey, d]));
@@ -427,25 +460,40 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
       .filter((m): m is MediaSummary => Boolean(m));
   }, [activePlayer, deck]);
 
-  const watchTogetherUrl =
-    typeof window !== 'undefined' && window.location.hostname.toLowerCase().startsWith('swipe.')
-      ? `${window.location.protocol}//watch.${window.location.hostname.slice(6)}`
-      : null;
-
   const activeModeLabel =
     activeMode === 'solo' ? 'Solo' : activeMode === 'pass' ? 'Pass Phone' : 'Multi-Phone';
+  const selectedFormatType: 'movie' | 'show' =
+    libraryFilter === 'show' || sections.find((s) => s.key === libraryFilter)?.type === 'show'
+      ? 'show'
+      : 'movie';
+  const isChristmasActive =
+    (stage !== 'welcome' && findSeasonalGenre(activeGenre)?.id === 'christmas') ||
+    (filtersOpen && findSeasonalGenre(selectedGenre)?.id === 'christmas');
 
   return (
-    <div className="h-[100dvh] bg-[#07080A] text-[#F5F7FA] flex flex-col overflow-hidden">
-      {/* Slim 52px Translucent Top Bar */}
-      <header className="h-13 px-3.5 sm:px-5 border-b border-white/8 bg-[#07080A]/90 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <img src="/favicon.svg" alt="SyncReel" className="w-7 h-7 rounded-lg shrink-0" />
-          <span className="hidden sm:inline font-display text-sm font-bold tracking-tight text-[#F5F7FA] shrink-0">
-            SyncReel
-          </span>
+    <div className="relative h-[100dvh] bg-[#07080A] text-[#F5F7FA] flex flex-col overflow-hidden">
+      <FestiveOverlay active={isChristmasActive} />
 
-          {user && (
+      {/* Slim 52px Translucent Top Bar */}
+      <header className="relative z-30 h-13 px-3.5 sm:px-5 border-b border-white/8 bg-[#07080A]/90 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (user) {
+                setDeckError(null);
+                setStage('welcome');
+              }
+            }}
+            className="inline-flex items-center gap-2 rounded-lg text-left hover:opacity-90 transition shrink-0"
+          >
+            <img src="/favicon.svg" alt="ReelPick" className="w-7 h-7 rounded-lg shrink-0" />
+            <span className="hidden sm:inline font-display text-sm font-bold tracking-tight text-[#F5F7FA] shrink-0">
+              ReelPick
+            </span>
+          </button>
+
+          {user && stage !== 'welcome' && (
             <div className="flex items-center gap-1.5 min-w-0 ml-1">
               <button
                 type="button"
@@ -468,22 +516,26 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {watchTogetherUrl ? (
-            <a
-              href={watchTogetherUrl}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#101216] border border-white/10 text-xs font-medium text-[#98A0B0] hover:text-[#F5F7FA] hover:border-white/25 transition"
-            >
-              <Film className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Rooms</span>
-            </a>
-          ) : (
+          {canPromptInstall && (
             <button
               type="button"
-              onClick={() => onNavigate('/')}
+              onClick={() => void promptInstall()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#101216] border border-white/10 text-xs font-medium text-[#F5F7FA] hover:border-white/25 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Install</span>
+            </button>
+          )}
+
+          {user?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setAdminOpen(true)}
+              aria-label="Server Admin"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#101216] border border-white/10 text-xs font-medium text-[#98A0B0] hover:text-[#F5F7FA] hover:border-white/25 transition"
             >
-              <Film className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Rooms</span>
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Admin</span>
             </button>
           )}
 
@@ -496,6 +548,8 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
                 setDeck([]);
                 setPlayersState([]);
                 setKnockoutCandidates([]);
+                setActiveGenre(null);
+                setStage('welcome');
               }}
               aria-label="Sign out"
               className="p-1.5 rounded-lg text-[#98A0B0] hover:text-[#F5F7FA] hover:bg-[#101216] transition"
@@ -565,6 +619,150 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
                 <span>Sign in with Media Account</span>
               )}
             </button>
+          </div>
+        </div>
+      ) : stage === 'welcome' ? (
+        <div className="flex-1 overflow-y-auto flex items-center justify-center p-5">
+          <div className="w-full max-w-md rounded-2xl bg-[#101216] border border-white/12 p-6 space-y-5">
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#98A0B0]">
+                Movie Night Picker
+              </p>
+              <h1 className="font-display text-2xl font-bold text-[#F5F7FA] tracking-tight">
+                What are we watching?
+              </h1>
+              <p className="text-xs text-[#98A0B0] leading-relaxed">
+                Pick Films or TV Shows, then deal a random deck right away or filter it down.
+              </p>
+            </div>
+
+            {/* Format Choice: Films vs TV Shows */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeckError(null);
+                  setLibraryFilter('movie');
+                }}
+                className={`flex flex-col items-start gap-2.5 p-4 rounded-xl border text-left transition ${
+                  selectedFormatType === 'movie'
+                    ? 'bg-[#F5F7FA] border-[#F5F7FA] text-[#07080A]'
+                    : 'bg-[#07080A] border-white/12 text-[#F5F7FA] hover:border-white/30'
+                }`}
+              >
+                <Film className="w-5 h-5" />
+                <div>
+                  <p className="font-display text-sm font-bold leading-tight">Films</p>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      selectedFormatType === 'movie' ? 'text-[#07080A]/70' : 'text-[#98A0B0]'
+                    }`}
+                  >
+                    Feature movies
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDeckError(null);
+                  setLibraryFilter('show');
+                }}
+                className={`flex flex-col items-start gap-2.5 p-4 rounded-xl border text-left transition ${
+                  selectedFormatType === 'show'
+                    ? 'bg-[#F5F7FA] border-[#F5F7FA] text-[#07080A]'
+                    : 'bg-[#07080A] border-white/12 text-[#F5F7FA] hover:border-white/30'
+                }`}
+              >
+                <Tv className="w-5 h-5" />
+                <div>
+                  <p className="font-display text-sm font-bold leading-tight">TV Shows</p>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      selectedFormatType === 'show' ? 'text-[#07080A]/70' : 'text-[#98A0B0]'
+                    }`}
+                  >
+                    Series &amp; miniseries
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            {/* Compact Mode Bar */}
+            <div>
+              <span className="block text-[11px] font-medium uppercase tracking-wider text-[#98A0B0] mb-2">
+                Who&apos;s Picking
+              </span>
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#07080A] border border-white/10">
+                {[
+                  { id: 'solo' as const, label: 'Solo', icon: User },
+                  { id: 'pass' as const, label: 'Pass Phone', icon: Smartphone },
+                  { id: 'multi' as const, label: 'Multi-Phone', icon: QrCode }
+                ].map((opt) => {
+                  const Icon = opt.icon;
+                  const selected = mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setMode(opt.id)}
+                      className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition ${
+                        selected
+                          ? 'bg-[#F5F7FA] text-[#07080A]'
+                          : 'text-[#98A0B0] hover:text-[#F5F7FA]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {deckError && (
+              <div className="p-3 rounded-lg bg-[#F43F5E]/10 border border-[#F43F5E]/30 text-xs text-[#F43F5E]">
+                {deckError}
+              </div>
+            )}
+
+            {/* Random vs Filter Actions */}
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={loadingDeck}
+                onClick={() => void handleStartRandomDeck()}
+                className="w-full py-3 px-4 rounded-xl bg-[#F5F7FA] text-[#07080A] font-bold text-sm hover:bg-white transition disabled:opacity-60 inline-flex items-center justify-center gap-2"
+              >
+                {loadingDeck ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Dealing {selectedFormatType === 'show' ? 'TV Shows' : 'Films'}…</span>
+                  </>
+                ) : (
+                  <>
+                    <Shuffle className="w-4 h-4" />
+                    <span>
+                      Random {selectedFormatType === 'show' ? 'TV Shows' : 'Films'}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={loadingDeck}
+                onClick={() => {
+                  setDeckError(null);
+                  setFiltersOpen(true);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#181B22] border border-white/12 text-xs font-semibold text-[#F5F7FA] hover:border-white/30 transition inline-flex items-center justify-center gap-2"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filter It Down</span>
+              </button>
+            </div>
           </div>
         </div>
       ) : loadingDeck && deck.length === 0 ? (
@@ -700,9 +898,9 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
               serverMachineId={serverMeta.machineId}
               serverName={serverMeta.name}
               subtitle={knockoutSubtitle}
-              onStartWatchParty={
-                activeMode !== 'solo' && !launchingRoom
-                  ? (item) => void launchRoomWithWinner(item)
+              passPlayers={
+                activeMode === 'pass'
+                  ? playersState.map((p) => ({ id: p.id, name: p.name }))
                   : undefined
               }
               onRestart={() => setFiltersOpen(true)}
@@ -887,6 +1085,8 @@ export function StandalonePickerPage({ onNavigate, initialUser }: StandalonePick
           </div>
         </div>
       )}
+
+      <AdminModal open={adminOpen} onClose={() => setAdminOpen(false)} />
     </div>
   );
 }

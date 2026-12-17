@@ -4,8 +4,8 @@ const isWin = process.platform === 'win32';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
 const procs = [
-  spawn(npmCmd, ['run', 'dev', '--workspace=@syncreel/server'], { stdio: 'inherit', shell: isWin }),
-  spawn(npmCmd, ['run', 'dev', '--workspace=@syncreel/web'], { stdio: 'inherit', shell: isWin })
+  spawn(npmCmd, ['run', 'dev', '--workspace=@reelpick/server'], { stdio: 'inherit', shell: isWin }),
+  spawn(npmCmd, ['run', 'dev', '--workspace=@reelpick/web'], { stdio: 'inherit', shell: isWin })
 ];
 
 function shutdown(signal) {

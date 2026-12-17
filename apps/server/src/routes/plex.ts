@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { SoloDeckCategorySchema } from '@syncreel/shared';
+import { SoloDeckCategorySchema } from '@reelpick/shared';
 import { getGuestSession, getHostAuthSession, type AppContext } from '../context.js';
 import { PlexClient } from '../plex/client.js';
 
@@ -11,7 +11,7 @@ export function registerPlexRoutes(app: FastifyInstance, ctx: AppContext): void 
     const host = getHostAuthSession(req, ctx);
     if (!host) {
       const guest = getGuestSession(req, ctx);
-      if (guest || req.headers['x-syncreel-role'] === 'guest') {
+      if (guest) {
         reply.status(403).send({ error: 'Guests cannot browse media libraries' });
         return undefined;
       }
@@ -42,24 +42,8 @@ export function registerPlexRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.get<{ Querystring: { filter?: string } }>('/api/plex/genres', async (req, reply) => {
     const plex = await requireHostPlex(req, reply);
     if (!plex) return;
-    return { genres: await plex.getGenres(req.query.filter || 'all') };
+    return { genres: await plex.getGenres(req.query.filter || 'movie') };
   });
-
-  app.get<{ Querystring: { filter?: string; genre?: string; count?: string } }>(
-    '/api/plex/random',
-    async (req, reply) => {
-      const plex = await requireHostPlex(req, reply);
-      if (!plex) return;
-      const count = Math.min(12, Math.max(2, Number(req.query.count ?? 4) || 4));
-      const items = await plex.getRandomDeckCandidates({
-        libraryFilter: req.query.filter || 'all',
-        genre: req.query.genre || null,
-        unwatchedOnly: false,
-        deckSize: count
-      });
-      return { items };
-    }
-  );
 
   app.get<{
     Querystring: {
@@ -85,7 +69,7 @@ export function registerPlexRoutes(app: FastifyInstance, ctx: AppContext): void 
 
     const items = await plex.getCuratedDeckCandidates({
       category: parsedCategory.data,
-      libraryFilter: req.query.filter || 'all',
+      libraryFilter: req.query.filter || 'movie',
       genre: req.query.genre || null,
       unwatchedOnly,
       deckSize
@@ -97,53 +81,6 @@ export function registerPlexRoutes(app: FastifyInstance, ctx: AppContext): void 
       serverMachineId: owner?.serverMachineId,
       serverName: owner?.serverName
     };
-  });
-
-  app.get('/api/plex/continue-watching', async (req, reply) => {
-    const plex = await requireHostPlex(req, reply);
-    if (!plex) return;
-    return { items: await plex.getContinueWatching() };
-  });
-
-  app.get('/api/plex/recently-added', async (req, reply) => {
-    const plex = await requireHostPlex(req, reply);
-    if (!plex) return;
-    return { items: await plex.getRecentlyAdded(24) };
-  });
-
-  app.get<{
-    Params: { id: string };
-    Querystring: { start?: string; size?: string; sort?: string };
-  }>('/api/plex/sections/:id', async (req, reply) => {
-    const plex = await requireHostPlex(req, reply);
-    if (!plex) return;
-    const start = Math.max(0, Number(req.query.start ?? 0) || 0);
-    const size = Math.min(100, Math.max(1, Number(req.query.size ?? 48) || 48));
-    return plex.getSectionItems(req.params.id, {
-      start,
-      size,
-      sort: req.query.sort
-    });
-  });
-
-  app.get<{ Params: { key: string } }>('/api/plex/metadata/:key', async (req, reply) => {
-    const plex = await requireHostPlex(req, reply);
-    if (!plex) return;
-    return { item: await plex.getMediaDetails(req.params.key) };
-  });
-
-  app.get<{ Params: { key: string } }>('/api/plex/children/:key', async (req, reply) => {
-    const plex = await requireHostPlex(req, reply);
-    if (!plex) return;
-    return { items: await plex.getChildren(req.params.key) };
-  });
-
-  app.get<{ Querystring: { q?: string } }>('/api/plex/search', async (req, reply) => {
-    const plex = await requireHostPlex(req, reply);
-    if (!plex) return;
-    const query = (req.query.q ?? '').trim();
-    if (!query) return { items: [] };
-    return { items: await plex.search(query) };
   });
 
   app.get<{ Querystring: { path?: string; w?: string; h?: string } }>(

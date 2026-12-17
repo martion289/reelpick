@@ -1,68 +1,129 @@
-import type {
-  MediaDetails,
-  MediaMarker,
-  MediaStreamInfo,
-  MediaSummary,
-  PlexGenre,
-  PlexLibrarySection,
-  SoloDiscoverRequest,
-  SwipeMatchConfig
-} from '@syncreel/shared';
+import {
+  findSeasonalGenre,
+  type MediaSummary,
+  type PlexGenre,
+  type PlexLibrarySection,
+  type SeasonalGenreOption,
+  type SoloDiscoverRequest,
+  type SwipeMatchConfig
+} from '@reelpick/shared';
+
+interface SeasonalMatcher {
+  collectionRegex: RegExp;
+  genreNames: string[];
+  textRegex: RegExp;
+  classicTitles: string[];
+}
+
+const SEASONAL_MATCHERS: Record<SeasonalGenreOption['id'], SeasonalMatcher> = {
+  christmas: {
+    collectionRegex: /christmas|xmas|holiday|festive|santa|yuletide/i,
+    genreNames: ['holiday', 'christmas'],
+    textRegex:
+      /\b(christmas|xmas|santa|claus|noel|grinch|scrooge|elf|polar express|mistletoe|reindeer|rudolph|north pole|yuletide|jingle|nutcracker|nativity|krampus|frosty|snowman|festive|christmas eve|holiday spirit)\b/i,
+    classicTitles: [
+      'home alone',
+      'die hard',
+      'love actually',
+      "it's a wonderful life",
+      'miracle on 34th street',
+      'the holiday',
+      'klaus',
+      'arthur christmas',
+      'gremlins',
+      'the nightmare before christmas',
+      'tokyo godfathers',
+      'the holdovers',
+      'bad santa',
+      'trading places',
+      'scrooged',
+      'jingle all the way',
+      'a boy called christmas',
+      'spirited',
+      'red one',
+      'the polar express',
+      "national lampoon's christmas vacation",
+      'a christmas story',
+      'a christmas carol',
+      'the muppet christmas carol',
+      'the santa clause',
+      'last christmas',
+      'deck the halls',
+      'four christmases',
+      'office christmas party',
+      'the family stone',
+      'violent night',
+      'happiest season',
+      'noelle'
+    ]
+  },
+  halloween: {
+    collectionRegex: /halloween|spooky|horror|slasher|monster|haunted/i,
+    genreNames: ['horror'],
+    textRegex:
+      /\b(halloween|spooky|vampire|zombie|haunted|ghost|witch|werewolf|slasher|pumpkin|dracula|frankenstein|exorcist|conjuring|poltergeist|trick or treat|hocus pocus|beetlejuice|addams family|coraline|scream|nightmare on elm|friday the 13th|ghostbusters)\b/i,
+    classicTitles: [
+      'halloween',
+      'hocus pocus',
+      'beetlejuice',
+      'the nightmare before christmas',
+      'coraline',
+      'scream',
+      'ghostbusters',
+      'the shining',
+      'psycho',
+      'get out',
+      'hereditary',
+      'casper',
+      'the addams family',
+      'shaun of the dead'
+    ]
+  },
+  valentines: {
+    collectionRegex: /valentine|romance|rom-com|romcom|love/i,
+    genreNames: ['romance'],
+    textRegex:
+      /\b(valentine|rom-com|romcom|soulmate|love story|wedding|romance|fall in love|first love|heartbreak|cupid)\b/i,
+    classicTitles: [
+      'the notebook',
+      'pride and prejudice',
+      'when harry met sally',
+      'notting hill',
+      '10 things i hate about you',
+      'crazy stupid love',
+      'la la land',
+      'about time',
+      'eternal sunshine of the spotless mind',
+      'before sunrise',
+      'pretty woman',
+      'bridget jones'
+    ]
+  },
+  summer: {
+    collectionRegex: /summer|beach|vacation|road trip|tropical/i,
+    genreNames: [],
+    textRegex:
+      /\b(summer|beach|vacation|road trip|island|surf|camp|tropical|ocean|shark|jaws|poolside|sunshine|resort|heatwave)\b/i,
+    classicTitles: [
+      'jaws',
+      'stand by me',
+      'dazed and confused',
+      'dirty dancing',
+      'mamma mia',
+      'palm springs',
+      'moonrise kingdom',
+      'the sandlot',
+      'forgetting sarah marshall',
+      'call me by your name',
+      'do the right thing',
+      'wet hot american summer'
+    ]
+  }
+};
 
 function asArray<T>(val: T | T[] | undefined | null): T[] {
   if (val == null) return [];
   return Array.isArray(val) ? val : [val];
-}
-
-const TEXT_SUBTITLE_CODECS = new Set([
-  'srt',
-  'subrip',
-  'vtt',
-  'webvtt',
-  'ass',
-  'ssa',
-  'mov_text',
-  'tx3g',
-  'text'
-]);
-
-const BURN_IN_SUBTITLE_CODECS = new Set([
-  'pgs',
-  'hdmv_pgs_subtitle',
-  'vobsub',
-  'dvd_subtitle',
-  'dvb_subtitle',
-  'pgssub'
-]);
-
-interface RawPlexStream {
-  id: number | string;
-  streamType: number;
-  index?: number;
-  codec?: string;
-  displayTitle?: string;
-  extendedDisplayTitle?: string;
-  language?: string;
-  languageCode?: string;
-  selected?: boolean | number;
-  default?: boolean | number;
-  forced?: boolean | number;
-  key?: string;
-}
-
-interface RawPlexPart {
-  id: number | string;
-  Stream?: RawPlexStream[] | RawPlexStream;
-}
-
-interface RawPlexMedia {
-  Part?: RawPlexPart[] | RawPlexPart;
-}
-
-interface RawPlexMarker {
-  type?: string;
-  startTimeOffset?: number;
-  endTimeOffset?: number;
 }
 
 interface RawPlexMetadata {
@@ -86,12 +147,7 @@ interface RawPlexMetadata {
   audienceRating?: number;
   contentRating?: string;
   childCount?: number;
-  viewCount?: number;
-  lastViewedAt?: number;
-  addedAt?: number;
   Genre?: Array<{ tag?: string }> | { tag?: string };
-  Media?: RawPlexMedia[] | RawPlexMedia;
-  Marker?: RawPlexMarker[] | RawPlexMarker;
 }
 
 function normalizeSummary(item: RawPlexMetadata): MediaSummary {
@@ -129,36 +185,6 @@ function normalizeSummary(item: RawPlexMetadata): MediaSummary {
   };
 }
 
-function normalizeStream(raw: RawPlexStream): MediaStreamInfo {
-  const codec = (raw.codec ?? 'unknown').toLowerCase();
-  const streamType = (raw.streamType === 1 || raw.streamType === 2 || raw.streamType === 3
-    ? raw.streamType
-    : 3) as 1 | 2 | 3;
-
-  // Classify ALL text codecs (both sidecar with stream.key AND embedded inside MKV) as extractable text subtitles
-  const isTextSub = streamType === 3 && TEXT_SUBTITLE_CODECS.has(codec);
-  const isEmbeddedTextSubtitle = isTextSub && !raw.key;
-  const requiresBurnIn =
-    streamType === 3 && (!isTextSub || BURN_IN_SUBTITLE_CODECS.has(codec));
-
-  return {
-    id: Number(raw.id),
-    streamType,
-    streamIndex: typeof raw.index === 'number' ? raw.index : undefined,
-    codec,
-    displayTitle: raw.extendedDisplayTitle || raw.displayTitle || raw.language || codec.toUpperCase(),
-    language: raw.language,
-    languageCode: raw.languageCode,
-    selected: Boolean(raw.selected),
-    default: Boolean(raw.default),
-    forced: Boolean(raw.forced),
-    key: raw.key,
-    isTextSubtitle: isTextSub,
-    isEmbeddedTextSubtitle,
-    requiresBurnIn
-  };
-}
-
 export function shuffleCopy<T>(items: T[]): T[] {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -193,8 +219,8 @@ export class PlexClient {
       Accept: 'application/json',
       'X-Plex-Token': this.token,
       'X-Plex-Client-Identifier': this.clientId,
-      'X-Plex-Product': 'SyncReel for Plex',
-      'X-Plex-Version': '1.0.0',
+      'X-Plex-Product': 'ReelPick',
+      'X-Plex-Version': '3.0.0',
       'X-Plex-Platform': 'Web',
       ...extra
     };
@@ -212,7 +238,7 @@ export class PlexClient {
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Plex API error ${res.status} for ${pathAndQuery}: ${text.slice(0, 200)}`);
+      throw new Error(`Media API error ${res.status} for ${pathAndQuery}: ${text.slice(0, 200)}`);
     }
 
     return (await res.json()) as T;
@@ -260,7 +286,7 @@ export class PlexClient {
       }));
   }
 
-  async getGenres(libraryFilter = 'all'): Promise<PlexGenre[]> {
+  async getGenres(libraryFilter = 'movie'): Promise<PlexGenre[]> {
     const sections = await this.getLibraries();
     const targetSections = sections.filter((s) => {
       if (libraryFilter === 'all') return true;
@@ -290,30 +316,6 @@ export class PlexClient {
     }
 
     return [...genreMap.values()].sort((a, b) => a.title.localeCompare(b.title));
-  }
-
-  async getContinueWatching(): Promise<MediaSummary[]> {
-    const json = await this.requestJson<{
-      MediaContainer?: {
-        Metadata?: RawPlexMetadata[];
-        Hub?: Array<{ Metadata?: RawPlexMetadata[] }>;
-      };
-    }>('/hubs/continueWatching');
-
-    const direct = asArray(json.MediaContainer?.Metadata);
-    const hubItems = asArray(json.MediaContainer?.Hub).flatMap((h) => asArray(h.Metadata));
-    const items = direct.length > 0 ? direct : hubItems;
-    return items.map(normalizeSummary);
-  }
-
-  async getRecentlyAdded(limit = 24): Promise<MediaSummary[]> {
-    const json = await this.requestJson<{
-      MediaContainer?: { Metadata?: RawPlexMetadata[] };
-    }>(`/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=${limit}`);
-
-    return asArray(json.MediaContainer?.Metadata)
-      .filter((item) => item.type === 'movie' || item.type === 'episode' || item.type === 'season')
-      .map(normalizeSummary);
   }
 
   async getSectionItems(
@@ -347,6 +349,108 @@ export class PlexClient {
     };
   }
 
+  private async getSeasonalDeckCandidates(
+    seasonId: SeasonalGenreOption['id'],
+    targetSections: PlexLibrarySection[],
+    opts: { unwatchedOnly: boolean; deckSize: number }
+  ): Promise<MediaSummary[]> {
+    const matcher = SEASONAL_MATCHERS[seasonId];
+    const results: MediaSummary[] = [];
+    const seenKeys = new Set<string>();
+
+    const addUnique = (items: MediaSummary[]) => {
+      for (const item of items) {
+        if (!seenKeys.has(item.ratingKey)) {
+          seenKeys.add(item.ratingKey);
+          results.push(item);
+        }
+      }
+    };
+
+    const matchesItem = (item: MediaSummary) => {
+      const lowerTitle = item.title.trim().toLowerCase();
+      if (matcher.classicTitles.some((classic) => lowerTitle.includes(classic))) {
+        return true;
+      }
+      if (
+        item.genres?.some((g) => matcher.genreNames.includes(g.trim().toLowerCase()))
+      ) {
+        return true;
+      }
+      const haystack = `${item.title} ${item.summary ?? ''}`;
+      return matcher.textRegex.test(haystack);
+    };
+
+    const collectPass = async (unwatchedOnly: boolean) => {
+      for (const sec of targetSections) {
+        // 1. Collections matching the season (always relevant, fallback even if watched filter is on unless unwatchedOnly pass excludes watched via section query)
+        const colsJson = await this.requestJson<{
+          MediaContainer?: {
+            Metadata?: Array<{ ratingKey?: string | number; title?: string }>;
+          };
+        }>(`/library/sections/${encodeURIComponent(sec.key)}/collections`).catch(
+          (): {
+            MediaContainer?: {
+              Metadata?: Array<{ ratingKey?: string | number; title?: string }>;
+            };
+          } => ({ MediaContainer: { Metadata: [] } })
+        );
+
+        const matchingCols = asArray<{ ratingKey?: string | number; title?: string }>(
+          colsJson.MediaContainer?.Metadata
+        ).filter((col) => col.title && col.ratingKey && matcher.collectionRegex.test(col.title));
+        for (const col of matchingCols) {
+          const childrenJson = await this.requestJson<{
+            MediaContainer?: { Metadata?: RawPlexMetadata[] };
+          }>(`/library/collections/${encodeURIComponent(String(col.ratingKey))}/children`).catch(
+            (): { MediaContainer?: { Metadata?: RawPlexMetadata[] } } => ({
+              MediaContainer: { Metadata: [] }
+            })
+          );
+          const items = asArray<RawPlexMetadata>(childrenJson.MediaContainer?.Metadata)
+            .map(normalizeSummary)
+            .filter((item) => item.type === sec.type);
+          addUnique(items);
+        }
+
+        // 2. Direct library genre matches (e.g. Holiday, Horror, Romance)
+        if (matcher.genreNames.length > 0) {
+          const secGenres = await this.getGenres(sec.key).catch(() => [] as PlexGenre[]);
+          for (const g of secGenres) {
+            if (!matcher.genreNames.includes(g.title.trim().toLowerCase())) continue;
+            const genreKey = g.keysBySection[sec.key];
+            if (!genreKey) continue;
+            const genreRes = await this.getSectionItems(sec.key, {
+              start: 0,
+              size: 120,
+              sort: 'audienceRating:desc',
+              genreKey,
+              unwatchedOnly
+            }).catch(() => ({ items: [] as MediaSummary[], totalSize: 0 }));
+            addUnique(genreRes.items);
+          }
+        }
+
+        // 3. Scan top library entries by title / synopsis / classics
+        const scanned = await this.getSectionItems(sec.key, {
+          start: 0,
+          size: 400,
+          sort: 'audienceRating:desc',
+          unwatchedOnly
+        }).catch(() => ({ items: [] as MediaSummary[], totalSize: 0 }));
+        addUnique(scanned.items.filter(matchesItem));
+      }
+    };
+
+    await collectPass(opts.unwatchedOnly);
+
+    if (opts.unwatchedOnly && results.length < Math.min(6, opts.deckSize)) {
+      await collectPass(false);
+    }
+
+    return shuffleCopy(results).slice(0, opts.deckSize);
+  }
+
   async getCuratedDeckCandidates(input: SoloDiscoverRequest): Promise<MediaSummary[]> {
     const sections = await this.getLibraries();
     const targetSections = sections.filter((s) => {
@@ -357,13 +461,26 @@ export class PlexClient {
       return s.key === input.libraryFilter;
     });
 
+    const seasonal = findSeasonalGenre(input.genre);
+    if (seasonal) {
+      return this.getSeasonalDeckCandidates(seasonal.id, targetSections, {
+        unwatchedOnly: Boolean(input.unwatchedOnly),
+        deckSize: input.deckSize
+      });
+    }
+
     const genres = input.genre ? await this.getGenres(input.libraryFilter) : [];
     const matchedGenre = input.genre
       ? genres.find((g) => g.title.toLowerCase() === input.genre!.toLowerCase())
       : undefined;
 
     const category = input.category || 'unwatched';
-    const wantUnwatched = category === 'unwatched' ? true : category === 'comfort-rewatch' ? false : Boolean(input.unwatchedOnly);
+    const wantUnwatched =
+      category === 'unwatched'
+        ? true
+        : category === 'comfort-rewatch'
+          ? false
+          : Boolean(input.unwatchedOnly);
 
     const fetchForSection = async (
       sec: PlexLibrarySection,
@@ -428,7 +545,11 @@ export class PlexClient {
           break;
         }
         case 'short-sweet': {
-          if (input.libraryFilter === 'all' && sec.type !== 'movie' && targetSections.some((t) => t.type === 'movie')) {
+          if (
+            input.libraryFilter === 'all' &&
+            sec.type !== 'movie' &&
+            targetSections.some((t) => t.type === 'movie')
+          ) {
             continue;
           }
           const candidates = await fetchForSection(sec, {
@@ -481,7 +602,6 @@ export class PlexClient {
       }
     }
 
-    // Deduplicate while preserving initial preference order
     const dedupedMap = new Map<string, MediaSummary>();
     for (const item of rawPool) {
       if (!dedupedMap.has(item.ratingKey)) {
@@ -496,11 +616,16 @@ export class PlexClient {
         filtered = acclaimed;
       }
     } else if (category === 'short-sweet') {
-      const under100 = filtered.filter((m) => m.durationMs > 0 && m.durationMs <= 100 * 60 * 1000);
-      if (under100.length >= 4) {
-        filtered = under100;
+      const hasShow =
+        targetSections.length > 0 && targetSections.every((sec) => sec.type === 'show');
+      const maxDurationMs = hasShow ? 45 * 60 * 1000 : 100 * 60 * 1000;
+      const underCap = filtered.filter((m) => m.durationMs > 0 && m.durationMs <= maxDurationMs);
+      if (underCap.length >= 4) {
+        filtered = underCap;
       } else {
-        const withDuration = filtered.filter((m) => m.durationMs > 0).sort((a, b) => a.durationMs - b.durationMs);
+        const withDuration = filtered
+          .filter((m) => m.durationMs > 0)
+          .sort((a, b) => a.durationMs - b.durationMs);
         if (withDuration.length > 0) filtered = withDuration;
       }
     } else if (category === 'throwback') {
@@ -508,7 +633,9 @@ export class PlexClient {
       if (pre2010.length >= 4) {
         filtered = pre2010;
       } else {
-        const withYear = filtered.filter((m) => typeof m.year === 'number').sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999));
+        const withYear = filtered
+          .filter((m) => typeof m.year === 'number')
+          .sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999));
         if (withYear.length > 0) filtered = withYear;
       }
     }
@@ -544,6 +671,14 @@ export class PlexClient {
       return s.key === config.libraryFilter;
     });
 
+    const seasonal = findSeasonalGenre(config.genre);
+    if (seasonal) {
+      return this.getSeasonalDeckCandidates(seasonal.id, targetSections, {
+        unwatchedOnly: config.unwatchedOnly,
+        deckSize: config.deckSize
+      });
+    }
+
     const genres = config.genre ? await this.getGenres(config.libraryFilter) : [];
     const matchedGenre = config.genre
       ? genres.find((g) => g.title.toLowerCase() === config.genre!.toLowerCase())
@@ -554,7 +689,7 @@ export class PlexClient {
       let genreKey: string | undefined;
       if (config.genre) {
         genreKey = matchedGenre?.keysBySection[sec.key];
-        if (!genreKey) continue; // This section doesn't have this genre
+        if (!genreKey) continue;
       }
 
       const res = await this.getSectionItems(sec.key, {
@@ -567,7 +702,6 @@ export class PlexClient {
       pool.push(...res.items);
     }
 
-    // Fallback: if unwatched returned empty, try including watched titles
     if (pool.length === 0 && config.unwatchedOnly) {
       return this.getRandomDeckCandidates({ ...config, unwatchedOnly: false });
     }
@@ -580,163 +714,6 @@ export class PlexClient {
     }
 
     return shuffleCopy([...deduped.values()]).slice(0, config.deckSize);
-  }
-
-  async getChildren(ratingKey: string): Promise<MediaSummary[]> {
-    const json = await this.requestJson<{
-      MediaContainer?: { Metadata?: RawPlexMetadata[] };
-    }>(`/library/metadata/${encodeURIComponent(ratingKey)}/children`);
-
-    return asArray(json.MediaContainer?.Metadata).map(normalizeSummary);
-  }
-
-  async search(query: string): Promise<MediaSummary[]> {
-    const params = new URLSearchParams({
-      query,
-      limit: '16'
-    });
-    const json = await this.requestJson<{
-      MediaContainer?: {
-        Hub?: Array<{ type?: string; Metadata?: RawPlexMetadata[] }>;
-      };
-    }>(`/hubs/search?${params.toString()}`);
-
-    const results: MediaSummary[] = [];
-    for (const hub of asArray(json.MediaContainer?.Hub)) {
-      for (const item of asArray(hub.Metadata)) {
-        if (item.type === 'movie' || item.type === 'show' || item.type === 'episode') {
-          results.push(normalizeSummary(item));
-        }
-      }
-    }
-    return results;
-  }
-
-  async resolvePlayableRatingKey(ratingKey: string): Promise<string> {
-    const meta = await this.requestJson<{
-      MediaContainer?: { Metadata?: Array<RawPlexMetadata & { OnDeck?: { Metadata?: RawPlexMetadata[] } }> };
-    }>(`/library/metadata/${encodeURIComponent(ratingKey)}`);
-
-    const item = asArray(meta.MediaContainer?.Metadata)[0];
-    if (!item) {
-      throw new Error(`Media item ${ratingKey} not found`);
-    }
-    if (item.type === 'movie' || item.type === 'episode') {
-      return String(item.ratingKey);
-    }
-
-    // For TV Shows / Seasons: check OnDeck first, then first unwatched episode, else very first episode (S01E01)
-    const onDeck = asArray(item.OnDeck?.Metadata)[0];
-    if (onDeck?.ratingKey) {
-      return String(onDeck.ratingKey);
-    }
-
-    const leavesJson = await this.requestJson<{
-      MediaContainer?: { Metadata?: Array<RawPlexMetadata & { viewCount?: number }> };
-    }>(`/library/metadata/${encodeURIComponent(ratingKey)}/allLeaves`);
-
-    const episodes = asArray(leavesJson.MediaContainer?.Metadata);
-    if (episodes.length === 0) {
-      throw new Error(`No episodes found for ${item.title ?? ratingKey}`);
-    }
-
-    const firstUnwatched = episodes.find((ep) => !ep.viewCount || ep.viewCount === 0);
-    return String((firstUnwatched ?? episodes[0]).ratingKey);
-  }
-
-  async getMediaDetails(ratingKey: string): Promise<MediaDetails> {
-    const json = await this.requestJson<{
-      MediaContainer?: { Metadata?: RawPlexMetadata[] };
-    }>(`/library/metadata/${encodeURIComponent(ratingKey)}?includeMarkers=1`);
-
-    const raw = asArray(json.MediaContainer?.Metadata)[0];
-    if (!raw) {
-      throw new Error(`Media item ${ratingKey} not found`);
-    }
-
-    const summary = normalizeSummary(raw);
-    const mediaEntry = asArray(raw.Media)[0];
-    const partEntry = asArray(mediaEntry?.Part)[0];
-    const partId = partEntry ? Number(partEntry.id) : 0;
-    const streams = asArray(partEntry?.Stream).map(normalizeStream);
-
-    const markers: MediaMarker[] = asArray(raw.Marker)
-      .filter((m) => m.type === 'intro' || m.type === 'credits')
-      .map((m) => ({
-        type: m.type as 'intro' | 'credits',
-        startMs: Number(m.startTimeOffset ?? 0),
-        endMs: Number(m.endTimeOffset ?? 0)
-      }))
-      .filter((m) => m.endMs > m.startMs);
-
-    let nextEpisode: MediaSummary | undefined;
-    if (summary.type === 'episode' && raw.parentRatingKey) {
-      try {
-        const siblings = await this.getChildren(String(raw.parentRatingKey));
-        const idx = siblings.findIndex((ep) => ep.ratingKey === summary.ratingKey);
-        if (idx >= 0 && idx + 1 < siblings.length) {
-          nextEpisode = siblings[idx + 1];
-        }
-      } catch {
-        // Non-fatal if season lookup fails
-      }
-    }
-
-    return {
-      ...summary,
-      partId,
-      streams,
-      markers,
-      nextEpisode
-    };
-  }
-
-  async setPartStreams(
-    partId: number,
-    audioStreamId?: number,
-    subtitleStreamId?: number
-  ): Promise<void> {
-    if (!partId) return;
-    const params = new URLSearchParams({ allParts: '1' });
-    if (typeof audioStreamId === 'number') {
-      params.set('audioStreamID', String(audioStreamId));
-    }
-    if (typeof subtitleStreamId === 'number') {
-      params.set('subtitleStreamID', String(subtitleStreamId));
-    }
-
-    const res = await this.requestRaw(`/library/parts/${partId}?${params.toString()}`, {
-      method: 'PUT'
-    });
-    if (!res.ok) {
-      await res.text().catch(() => '');
-    }
-  }
-
-  async reportTimeline(input: {
-    ratingKey: string;
-    state: 'playing' | 'paused' | 'stopped';
-    timeMs: number;
-    durationMs: number;
-  }): Promise<void> {
-    const params = new URLSearchParams({
-      ratingKey: input.ratingKey,
-      key: `/library/metadata/${input.ratingKey}`,
-      state: input.state,
-      time: String(Math.max(0, Math.round(input.timeMs))),
-      duration: String(Math.max(0, Math.round(input.durationMs))),
-      identifier: 'com.plexapp.plugins.library'
-    });
-
-    await this.requestRaw(`/:/timeline?${params.toString()}`, { method: 'POST' }).catch(() => undefined);
-  }
-
-  async scrobble(ratingKey: string): Promise<void> {
-    const params = new URLSearchParams({
-      key: ratingKey,
-      identifier: 'com.plexapp.plugins.library'
-    });
-    await this.requestRaw(`/:/scrobble?${params.toString()}`, { method: 'PUT' }).catch(() => undefined);
   }
 
   async fetchArtwork(

@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AuthUser } from '@syncreel/shared';
+import type { AuthUser } from '@reelpick/shared';
 import { Loader2 } from 'lucide-react';
 import { api } from './lib/api.js';
-import { HomePage } from './pages/HomePage.js';
 import { JoinRoomPage } from './pages/JoinRoomPage.js';
-import { RoomPage } from './pages/RoomPage.js';
+import { SessionPage } from './pages/SessionPage.js';
 import { SetupWizardPage } from './pages/SetupWizardPage.js';
 import { StandalonePickerPage } from './pages/StandalonePickerPage.js';
 
-function parseRoomCode(pathname: string): string | null {
-  const match = pathname.match(/^\/room\/([A-Za-z0-9-]+)/i);
+function parseSessionCode(pathname: string): string | null {
+  const match = pathname.match(/^\/(?:session|room)\/([A-Za-z0-9-]+)/i);
   return match ? match[1] : null;
 }
 
@@ -37,11 +36,11 @@ export function App() {
     setPathname(new URL(nextPath, window.location.origin).pathname);
   }, []);
 
-  const roomCode = parseRoomCode(pathname);
+  const roomCode = parseSessionCode(pathname);
   if (roomCode) {
     if (authorizedRoom && authorizedRoom.toLowerCase() === roomCode.toLowerCase()) {
       return (
-        <RoomPage
+        <SessionPage
           roomCode={roomCode}
           onBackHome={() => {
             setAuthorizedRoom(null);
@@ -65,7 +64,7 @@ export function App() {
     return (
       <div className="min-h-screen bg-[#07080A] flex items-center justify-center text-[#98A0B0] gap-2 text-sm">
         <Loader2 className="w-5 h-5 animate-spin text-[#F5F7FA]" />
-        <span>Starting SyncReel…</span>
+        <span>Starting ReelPick…</span>
       </div>
     );
   }
@@ -81,11 +80,5 @@ export function App() {
     );
   }
 
-  const isSwipeSubdomain =
-    typeof window !== 'undefined' && window.location.hostname.toLowerCase().startsWith('swipe.');
-  if (pathname === '/swipe' || (isSwipeSubdomain && pathname === '/')) {
-    return <StandalonePickerPage onNavigate={navigate} initialUser={wizardUser} />;
-  }
-
-  return <HomePage onNavigate={navigate} initialUser={wizardUser} />;
+  return <StandalonePickerPage onNavigate={navigate} initialUser={wizardUser} />;
 }

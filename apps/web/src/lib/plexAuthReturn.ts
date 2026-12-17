@@ -1,4 +1,4 @@
-import type { AuthUser, DiscoveredPlexServer } from '@syncreel/shared';
+import type { AuthUser, DiscoveredPlexServer } from '@reelpick/shared';
 
 export type AuthPinKind = 'auth' | 'setup';
 
@@ -21,7 +21,7 @@ const MAX_REDIRECT_RETRIES = 6;
 const inflightPinResolutions = new Map<string, Promise<unknown>>();
 
 function getStorageKey(kind: AuthPinKind): string {
-  return `syncreel_pending_${kind}_pin`;
+  return `reelpick_pending_${kind}_pin`;
 }
 
 function getQueryParamName(kind: AuthPinKind): 'authPin' | 'setupPin' {

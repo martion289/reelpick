@@ -1,6 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import type { AuthUser } from '@syncreel/shared';
-import { HOST_COOKIE_NAME, signSessionToken } from '../auth/tokens.js';
+import type { AuthUser } from '@reelpick/shared';
+import {
+  HOST_COOKIE_NAME,
+  LEGACY_HOST_COOKIE_NAME,
+  signSessionToken
+} from '../auth/tokens.js';
 import {
   checkPlexAuthPin,
   createPlexAuthPin,
@@ -136,6 +140,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
 
   app.post('/api/auth/logout', async (_req, reply) => {
     reply.clearCookie(HOST_COOKIE_NAME, { path: '/' });
+    reply.clearCookie(LEGACY_HOST_COOKIE_NAME, { path: '/' });
     return { ok: true };
   });
 }

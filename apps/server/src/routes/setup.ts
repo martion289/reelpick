@@ -9,7 +9,6 @@ import {
   discoverPlexServers,
   verifyPlexUserForServer
 } from '../plex/oauth.js';
-import { validateWebhookUrl } from '../notifications/webhook.js';
 import { getHostAuthSession, type AppContext } from '../context.js';
 
 const DiscoverBody = z.object({
@@ -19,9 +18,7 @@ const DiscoverBody = z.object({
 const CompleteSetupBody = z.object({
   setupTicket: z.string().min(1),
   plexUrl: z.string().url(),
-  allowPlexFriends: z.boolean().default(false),
-  webhookUrl: z.string().max(500).optional(),
-  webhookAutoNotify: z.boolean().default(false)
+  allowPlexFriends: z.boolean().default(true)
 });
 
 export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -33,8 +30,7 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
       configured,
       serverName: owner?.serverName,
       plexUrl: configured ? ctx.getPlexUrl() : undefined,
-      allowPlexFriends: settings.allowPlexFriends,
-      hasWebhook: Boolean(settings.webhookUrl)
+      allowPlexFriends: settings.allowPlexFriends
     };
   });
 
@@ -158,12 +154,6 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
       return reply.status(401).send({ error: 'Setup ticket expired; please sign in again' });
     }
 
-    const webhook = parsed.data.webhookUrl?.trim() ?? '';
-    const whValidation = validateWebhookUrl(webhook, ctx.config.nodeEnv === 'test');
-    if (!whValidation.valid) {
-      return reply.status(400).send({ error: whValidation.reason });
-    }
-
     try {
       const verified = await verifyPlexUserForServer({
         token: pending.plexToken,
@@ -187,9 +177,7 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
       });
 
       ctx.storage.updateSettings({
-        allowPlexFriends: parsed.data.allowPlexFriends,
-        webhookUrl: webhook,
-        webhookAutoNotify: parsed.data.webhookAutoNotify
+        allowPlexFriends: parsed.data.allowPlexFriends
       });
 
       ctx.pendingSetups.delete(parsed.data.setupTicket);
@@ -227,7 +215,7 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
       };
     } catch (err) {
       return reply.status(400).send({
-        error: err instanceof Error ? err.message : 'Unable to connect to that media server URL'
+        error: err instanceof Error ? err.message : 'Unable to verify media server connection'
       });
     }
   });

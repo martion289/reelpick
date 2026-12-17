@@ -4,28 +4,19 @@ import {
   advanceKnockoutBracket,
   createKnockoutBracket,
   type AdminRoomInfo,
-  type ChatMessage,
-  type MediaDetails,
+  type KnockoutCoinFlip,
   type MediaSummary,
-  type MoviePoll,
   type Participant,
   type ParticipantRole,
-  type QualityPreset,
-  type QueueItem,
-  type ReadyCheckState,
   type RoomPublicInfo,
   type RoomSnapshot,
   type ServerEvent,
-  type StreamMode,
   type SwipeKnockoutState,
   type SwipeMatchConfig,
   type SwipeMatchState
-} from '@syncreel/shared';
+} from '@reelpick/shared';
 import { hashPin, verifyPin } from '../auth/tokens.js';
 import { PlexClient, shuffleCopy } from '../plex/client.js';
-import type { StreamSessionManager } from '../plex/streamProxy.js';
-import { sendRoomWebhook } from '../notifications/webhook.js';
-import { SyncEngine } from './syncEngine.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RESERVED_SLUGS = new Set([
@@ -35,6 +26,8 @@ const RESERVED_SLUGS = new Set([
   'api',
   'ws',
   'room',
+  'session',
+  'swipe',
   'login',
   'logout',
   'health'
@@ -44,11 +37,11 @@ export function validateVanitySlug(rawSlug: string): string {
   const cleaned = rawSlug.trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(cleaned)) {
     throw new Error(
-      'Custom room URL must be 3–32 characters using lowercase letters, numbers, or hyphens.'
+      'Custom session URL must be 3–32 characters using lowercase letters, numbers, or hyphens.'
     );
   }
   if (RESERVED_SLUGS.has(cleaned)) {
-    throw new Error(`"${cleaned}" is a reserved name. Please choose another room URL.`);
+    throw new Error(`"${cleaned}" is a reserved name. Please choose another session URL.`);
   }
   return cleaned;
 }
@@ -58,12 +51,6 @@ interface ParticipantEntry {
   name: string;
   role: ParticipantRole;
   isConnected: boolean;
-  isBuffering: boolean;
-  isCasting: boolean;
-  isMuted: boolean;
-  isReady: boolean;
-  driftMs: number | null;
-  personalPlexToken?: string;
   sockets: Set<WebSocket>;
   lastDisconnectedAtMs?: number;
 }
@@ -85,21 +72,10 @@ interface SwipeMatchInternal {
 export interface RoomInstance {
   code: string;
   name: string;
-  purpose: 'watch' | 'picker';
   pinHash: string | null;
-  streamMode: StreamMode;
-  ecoQuality: QualityPreset;
-  currentMedia: MediaDetails | null;
-  queue: QueueItem[];
-  sync: SyncEngine;
   participants: Map<string, ParticipantEntry>;
   kickedParticipantIds: Set<string>;
-  chatHistory: ChatMessage[];
-  poll: MoviePoll | null;
-  readyCheck: ReadyCheckState;
-  readyCountdownTimer: NodeJS.Timeout | null;
   swipeMatch: SwipeMatchInternal | null;
-  scrobbledKeysByToken: Map<string, Set<string>>;
   hostPlexToken?: string;
   hostUsername?: string;
   createdAtMs: number;
@@ -109,12 +85,12 @@ export interface RoomInstance {
 export interface RoomManagerDeps {
   getPlexClient: () => PlexClient | null;
   getPlexUrl: () => string;
+  getServerMeta?: () => { serverMachineId?: string; serverName?: string };
   clientIdentifier: string;
-  streamManager: StreamSessionManager;
-  getWebhookConfig: () => { webhookUrl: string; webhookAutoNotify: boolean; publicUrl: string };
   fetchFn: typeof fetch;
 }
 
+/** Manages live multi-phone Movie Picker & 1v1 Knockout sessions. */
 export class RoomManager {
   private readonly rooms = new Map<string, RoomInstance>();
   private readonly deps: RoomManagerDeps;
@@ -124,7 +100,7 @@ export class RoomManager {
     this.deps = deps;
 
     this.maintenanceTimer = setInterval(() => {
-      void this.runRoomMaintenance();
+      this.runRoomMaintenance();
     }, 15_000);
     this.maintenanceTimer.unref();
   }
@@ -149,10 +125,6 @@ export class RoomManager {
     name?: string;
     slug?: string;
     pin?: string;
-    purpose?: 'watch' | 'picker';
-    hostOnlyControl?: boolean;
-    streamMode?: StreamMode;
-    ecoQuality?: QualityPreset;
     hostPlexToken?: string;
     hostUsername?: string;
   }): RoomInstance {
@@ -160,7 +132,7 @@ export class RoomManager {
     if (options.slug && options.slug.trim().length > 0) {
       displayCode = validateVanitySlug(options.slug);
       if (this.rooms.has(this.roomKey(displayCode))) {
-        const err = new Error(`Room "/room/${displayCode}" is already active.`);
+        const err = new Error(`Session "/session/${displayCode}" is already active.`);
         (err as Error & { statusCode?: number }).statusCode = 409;
         throw err;
       }
@@ -172,57 +144,13 @@ export class RoomManager {
     const now = Date.now();
     const cleanPin = options.pin?.trim();
 
-    const sync = new SyncEngine({
-      hostOnlyControl: options.hostOnlyControl ?? false,
-      onBufferTimeout: (evictedIds, state) => {
-        const room = this.rooms.get(key);
-        if (!room) return;
-        const names: string[] = [];
-        for (const id of evictedIds) {
-          const p = room.participants.get(id);
-          if (p) {
-            p.isBuffering = false;
-            names.push(p.name);
-          }
-        }
-        this.broadcast(room, { type: 'playback:sync', playback: state });
-        this.broadcast(room, {
-          type: 'room:participants',
-          participants: this.serializeParticipants(room)
-        });
-        if (names.length > 0) {
-          this.broadcast(room, {
-            type: 'room:notice',
-            level: 'warning',
-            message: `Resumed playback after waiting 12s for ${names.join(', ')}`
-          });
-        }
-      }
-    });
-
     const room: RoomInstance = {
       code: displayCode,
-      name: options.name?.trim() || 'Movie Night',
-      purpose: options.purpose ?? 'watch',
+      name: options.name?.trim() || 'Movie Night Picker',
       pinHash: cleanPin ? hashPin(cleanPin) : null,
-      streamMode: options.streamMode ?? 'per-viewer',
-      ecoQuality: options.ecoQuality ?? '1080p-8m',
-      currentMedia: null,
-      queue: [],
-      sync,
       participants: new Map(),
       kickedParticipantIds: new Set(),
-      chatHistory: [],
-      poll: null,
-      readyCheck: {
-        active: false,
-        initiatedBy: '',
-        readyParticipantIds: [],
-        countdownEndServerTimeMs: null
-      },
-      readyCountdownTimer: null,
       swipeMatch: null,
-      scrobbledKeysByToken: new Map(),
       hostPlexToken: options.hostPlexToken,
       hostUsername: options.hostUsername,
       createdAtMs: now,
@@ -242,9 +170,9 @@ export class RoomManager {
       code: room.code,
       name: room.name,
       hasPin: Boolean(room.pinHash),
-      streamMode: room.streamMode,
       participantCount: [...room.participants.values()].filter((p) => p.isConnected).length,
-      currentMediaTitle: room.currentMedia?.title,
+      deckSize: room.swipeMatch?.deck.length ?? 0,
+      matchedCount: room.swipeMatch?.matchedRatingKeys.length ?? 0,
       createdAtMs: room.createdAtMs
     }));
   }
@@ -254,23 +182,17 @@ export class RoomManager {
     const room = this.rooms.get(key);
     if (!room) return false;
 
-    if (room.readyCountdownTimer) {
-      clearTimeout(room.readyCountdownTimer);
-      room.readyCountdownTimer = null;
-    }
-    room.sync.destroy();
     for (const p of room.participants.values()) {
       for (const sock of p.sockets) {
         if (sock.readyState === 1) {
           this.sendToSocket(sock, {
             type: 'room:kicked',
-            reason: 'This screening room was closed by the administrator.'
+            reason: 'This picker session was closed by the administrator.'
           });
-          sock.close(4009, 'Room closed');
+          sock.close(4009, 'Session closed');
         }
       }
     }
-    await this.deps.streamManager.stopRoomStreams(room.code);
     this.rooms.delete(key);
     return true;
   }
@@ -293,28 +215,11 @@ export class RoomManager {
     if (!room) return null;
 
     const connectedCount = [...room.participants.values()].filter((p) => p.isConnected).length;
-    const media = room.currentMedia;
-    let subtitle: string | undefined;
-    if (media) {
-      subtitle =
-        media.type === 'episode' && media.grandparentTitle
-          ? `${media.grandparentTitle} • S${media.parentIndex ?? 1}E${media.index ?? 1}`
-          : media.year
-            ? String(media.year)
-            : undefined;
-    }
-
     return {
       code: room.code,
       name: room.name,
-      purpose: room.purpose,
       hasPin: Boolean(room.pinHash),
-      participantCount: connectedCount,
-      currentMediaTitle: media?.title,
-      currentMediaSubtitle: subtitle,
-      currentMediaThumb: media?.thumb
-        ? `/api/rooms/${encodeURIComponent(room.code)}/artwork?path=${encodeURIComponent(media.thumb)}`
-        : undefined
+      participantCount: connectedCount
     };
   }
 
@@ -328,20 +233,22 @@ export class RoomManager {
     return room.kickedParticipantIds.has(participantId);
   }
 
-  getParticipantRole(room: RoomInstance, participantId: string, fallbackRole: ParticipantRole): ParticipantRole {
+  getParticipantRole(
+    room: RoomInstance,
+    participantId: string,
+    fallbackRole: ParticipantRole
+  ): ParticipantRole {
     return room.participants.get(participantId)?.role ?? fallbackRole;
   }
 
   ensureParticipant(
     room: RoomInstance,
-    info: { id: string; name: string; role: ParticipantRole; personalPlexToken?: string }
+    info: { id: string; name: string; role: ParticipantRole }
   ): ParticipantEntry {
     const existing = room.participants.get(info.id);
     if (existing) {
       existing.name = info.name;
-      // Preserve promoted host role if this participant was granted host
       if (info.role === 'host') existing.role = 'host';
-      if (info.personalPlexToken) existing.personalPlexToken = info.personalPlexToken;
       return existing;
     }
     const created: ParticipantEntry = {
@@ -349,31 +256,15 @@ export class RoomManager {
       name: info.name,
       role: info.role,
       isConnected: false,
-      isBuffering: false,
-      isCasting: false,
-      isMuted: false,
-      isReady: false,
-      driftMs: null,
-      personalPlexToken: info.personalPlexToken,
       sockets: new Set()
     };
     room.participants.set(info.id, created);
     return created;
   }
 
-  attachParticipantPlexToken(room: RoomInstance, participantId: string, token: string): void {
-    const entry = room.participants.get(participantId);
-    if (!entry) return;
-    entry.personalPlexToken = token;
-    this.broadcast(room, {
-      type: 'room:participants',
-      participants: this.serializeParticipants(room)
-    });
-  }
-
   attachSocket(
     room: RoomInstance,
-    participant: { id: string; name: string; role: ParticipantRole; personalPlexToken?: string },
+    participant: { id: string; name: string; role: ParticipantRole },
     ws: WebSocket
   ): void {
     const entry = this.ensureParticipant(room, participant);
@@ -433,284 +324,20 @@ export class RoomManager {
     if (entry.sockets.size > 0) return;
 
     entry.isConnected = false;
-    entry.isBuffering = false;
-    entry.isCasting = false;
-    entry.isReady = false;
-    entry.driftMs = null;
     entry.lastDisconnectedAtMs = Date.now();
 
-    const syncRes = room.sync.removeParticipant(participantId);
-    void this.deps.streamManager.stopParticipantStreams(room.code, participantId);
+    this.recomputeSwipeMatchProgress(room);
 
-    if (syncRes.changed) {
-      this.broadcast(room, { type: 'playback:sync', playback: syncRes.state });
-    }
     this.broadcast(room, {
       type: 'room:participants',
       participants: this.serializeParticipants(room)
     });
-  }
-
-  // ── Media & Queue ──────────────────────────────────────────────────────────
-
-  async setRoomMedia(
-    room: RoomInstance,
-    ratingKey: string,
-    actorName: string,
-    startPositionMs?: number
-  ): Promise<MediaDetails> {
-    const plex = this.getEffectivePlexClient(room);
-    if (!plex) {
-      throw new Error('Plex server is not connected');
-    }
-
-    if (room.currentMedia) {
-      const prevTime = room.sync.getProjectedPositionMs();
-      this.reportAllParticipantsTimeline(room, room.currentMedia, 'stopped', prevTime);
-    }
-
-    const details = await plex.getMediaDetails(ratingKey);
-    room.currentMedia = details;
-    room.lastActiveAtMs = Date.now();
-    this.cancelReadyCheck(room, false);
-
-    const initialPos =
-      typeof startPositionMs === 'number' ? startPositionMs : details.viewOffsetMs ?? 0;
-
-    for (const p of room.participants.values()) {
-      p.isBuffering = false;
-    }
-
-    const playback = room.sync.loadMedia(initialPos, actorName);
-    this.broadcast(room, {
-      type: 'room:mediaChanged',
-      media: details,
-      playback,
-      queue: [...room.queue]
-    });
-
-    const wh = this.deps.getWebhookConfig();
-    if (wh.webhookAutoNotify && wh.webhookUrl) {
-      void sendRoomWebhook({
-        webhookUrl: wh.webhookUrl,
-        publicUrl: wh.publicUrl,
-        roomCode: room.code,
-        roomName: room.name,
-        hostName: actorName,
-        media: details,
-        fetchFn: this.deps.fetchFn
-      });
-    }
-
-    return details;
-  }
-
-  async addToQueue(room: RoomInstance, ratingKey: string, addedBy: string): Promise<QueueItem[]> {
-    const plex = this.getEffectivePlexClient(room);
-    if (!plex) {
-      throw new Error('Plex server is not connected');
-    }
-    const playableKey = await plex.resolvePlayableRatingKey(ratingKey);
-    const details = await plex.getMediaDetails(playableKey);
-    const item: QueueItem = {
-      id: crypto.randomUUID(),
-      media: details,
-      addedBy
-    };
-    room.queue.push(item);
-    room.lastActiveAtMs = Date.now();
-    this.broadcast(room, { type: 'room:queueUpdated', queue: [...room.queue] });
-    return [...room.queue];
-  }
-
-  removeFromQueue(room: RoomInstance, queueItemId: string): QueueItem[] {
-    room.queue = room.queue.filter((item) => item.id !== queueItemId);
-    this.broadcast(room, { type: 'room:queueUpdated', queue: [...room.queue] });
-    return [...room.queue];
-  }
-
-  async playNextInQueue(room: RoomInstance, actorName: string): Promise<MediaDetails | null> {
-    const nextItem = room.queue.shift();
-    if (nextItem) {
-      return this.setRoomMedia(room, nextItem.media.ratingKey, actorName, 0);
-    }
-    if (room.currentMedia?.nextEpisode) {
-      return this.setRoomMedia(room, room.currentMedia.nextEpisode.ratingKey, actorName, 0);
-    }
-    return null;
-  }
-
-  async notifyWebhook(room: RoomInstance, actorName: string): Promise<{ ok: boolean; error?: string }> {
-    const wh = this.deps.getWebhookConfig();
-    if (!wh.webhookUrl) {
-      return { ok: false, error: 'No webhook URL configured in Admin Settings' };
-    }
-    return sendRoomWebhook({
-      webhookUrl: wh.webhookUrl,
-      publicUrl: wh.publicUrl,
-      roomCode: room.code,
-      roomName: room.name,
-      hostName: actorName,
-      media: room.currentMedia,
-      fetchFn: this.deps.fetchFn
-    });
-  }
-
-  // ── Ready Check & 3-2-1 Countdown ──────────────────────────────────────────
-
-  startReadyCheck(room: RoomInstance, actorName: string): void {
-    if (room.readyCountdownTimer) {
-      clearTimeout(room.readyCountdownTimer);
-      room.readyCountdownTimer = null;
-    }
-    for (const p of room.participants.values()) {
-      p.isReady = false;
-    }
-    room.readyCheck = {
-      active: true,
-      initiatedBy: actorName,
-      readyParticipantIds: [],
-      countdownEndServerTimeMs: null
-    };
-    this.broadcast(room, { type: 'ready:updated', readyCheck: { ...room.readyCheck } });
-    this.broadcast(room, {
-      type: 'room:participants',
-      participants: this.serializeParticipants(room)
-    });
-  }
-
-  ackReady(room: RoomInstance, participantId: string, ready: boolean): void {
-    if (!room.readyCheck.active || room.readyCheck.countdownEndServerTimeMs !== null) return;
-    const entry = room.participants.get(participantId);
-    if (!entry) return;
-
-    entry.isReady = ready;
-    const readyIds = [...room.participants.values()]
-      .filter((p) => p.isConnected && p.isReady)
-      .map((p) => p.id);
-
-    room.readyCheck = {
-      ...room.readyCheck,
-      readyParticipantIds: readyIds
-    };
-    this.broadcast(room, { type: 'ready:updated', readyCheck: { ...room.readyCheck } });
-    this.broadcast(room, {
-      type: 'room:participants',
-      participants: this.serializeParticipants(room)
-    });
-
-    const connected = [...room.participants.values()].filter((p) => p.isConnected);
-    if (connected.length > 0 && connected.every((p) => p.isReady)) {
-      this.launchReadyCountdown(room, room.readyCheck.initiatedBy || 'Room');
+    if (room.swipeMatch) {
+      this.broadcastSwipeUpdate(room);
     }
   }
 
-  launchReadyCountdown(room: RoomInstance, actorName: string): void {
-    if (!room.readyCheck.active) return;
-    if (room.readyCountdownTimer) {
-      clearTimeout(room.readyCountdownTimer);
-    }
-    const endAt = Date.now() + 3000;
-    room.readyCheck = {
-      ...room.readyCheck,
-      countdownEndServerTimeMs: endAt
-    };
-    this.broadcast(room, { type: 'ready:updated', readyCheck: { ...room.readyCheck } });
-
-    room.readyCountdownTimer = setTimeout(() => {
-      room.readyCountdownTimer = null;
-      this.cancelReadyCheck(room, true);
-      const pos = room.sync.getProjectedPositionMs();
-      const res = room.sync.play(pos, 'host', actorName);
-      if (res.changed) {
-        this.broadcast(room, { type: 'playback:sync', playback: res.state });
-      }
-    }, 3000);
-    room.readyCountdownTimer.unref();
-  }
-
-  cancelReadyCheck(room: RoomInstance, notify = true): void {
-    if (room.readyCountdownTimer) {
-      clearTimeout(room.readyCountdownTimer);
-      room.readyCountdownTimer = null;
-    }
-    for (const p of room.participants.values()) {
-      p.isReady = false;
-    }
-    room.readyCheck = {
-      active: false,
-      initiatedBy: '',
-      readyParticipantIds: [],
-      countdownEndServerTimeMs: null
-    };
-    if (notify) {
-      this.broadcast(room, { type: 'ready:updated', readyCheck: { ...room.readyCheck } });
-      this.broadcast(room, {
-        type: 'room:participants',
-        participants: this.serializeParticipants(room)
-      });
-    }
-  }
-
-  // ── Movie Poll ─────────────────────────────────────────────────────────────
-
-  async startPoll(room: RoomInstance, ratingKeys: string[], actorName: string): Promise<MoviePoll> {
-    const plex = this.getEffectivePlexClient(room);
-    if (!plex) throw new Error('Plex server is not connected');
-
-    const uniqueKeys = [...new Set(ratingKeys)].slice(0, 6);
-    const items = await Promise.all(uniqueKeys.map((k) => plex.getMediaDetails(k)));
-    const poll: MoviePoll = {
-      id: crypto.randomUUID(),
-      status: 'open',
-      createdBy: actorName,
-      options: items.map((media) => ({ media, voterIds: [] })),
-      createdAtMs: Date.now()
-    };
-    room.poll = poll;
-    this.broadcast(room, { type: 'poll:updated', poll });
-    return poll;
-  }
-
-  votePoll(room: RoomInstance, participantId: string, ratingKey: string): MoviePoll | null {
-    if (!room.poll || room.poll.status !== 'open') return null;
-    for (const opt of room.poll.options) {
-      opt.voterIds = opt.voterIds.filter((id) => id !== participantId);
-      if (opt.media.ratingKey === ratingKey) {
-        opt.voterIds.push(participantId);
-      }
-    }
-    this.broadcast(room, { type: 'poll:updated', poll: room.poll });
-    return room.poll;
-  }
-
-  async closePoll(
-    room: RoomInstance,
-    actorName: string,
-    autoPlayWinner = true
-  ): Promise<MoviePoll | null> {
-    if (!room.poll) return null;
-    const sorted = [...room.poll.options].sort((a, b) => b.voterIds.length - a.voterIds.length);
-    const winner = sorted[0];
-    room.poll = {
-      ...room.poll,
-      status: 'closed',
-      winnerRatingKey: winner?.media.ratingKey
-    };
-    this.broadcast(room, { type: 'poll:updated', poll: room.poll });
-
-    if (autoPlayWinner && winner) {
-      const playable = await this.getEffectivePlexClient(room)?.resolvePlayableRatingKey(
-        winner.media.ratingKey
-      );
-      if (playable) {
-        await this.setRoomMedia(room, playable, actorName, 0);
-      }
-    }
-    return room.poll;
-  }
-
-  // ── Tinder-Style Swipe Match ───────────────────────────────────────────────
+  // ── Swipe Match & Synced 1v1 Knockout ──────────────────────────────────────
 
   async startSwipeMatch(
     room: RoomInstance,
@@ -718,11 +345,11 @@ export class RoomManager {
     actorName: string
   ): Promise<SwipeMatchInternal> {
     const plex = this.getEffectivePlexClient(room);
-    if (!plex) throw new Error('Plex server is not connected');
+    if (!plex) throw new Error('Media server is not connected');
 
     const deck = await plex.getRandomDeckCandidates(config);
     if (deck.length === 0) {
-      throw new Error('No titles matched that library/genre filter.');
+      throw new Error('No titles matched that filter.');
     }
 
     const likesByRatingKey = new Map<string, Set<string>>();
@@ -813,6 +440,29 @@ export class RoomManager {
     this.broadcastSwipeUpdate(room);
   }
 
+  private recomputeSwipeMatchProgress(room: RoomInstance): void {
+    const sm = room.swipeMatch;
+    if (!sm) return;
+
+    const connectedIds = [...room.participants.values()]
+      .filter((p) => p.isConnected)
+      .map((p) => p.id);
+
+    if (connectedIds.length >= 2) {
+      sm.matchedRatingKeys = sm.deck
+        .filter((item) => {
+          const likes = sm.likesByRatingKey.get(item.ratingKey);
+          return Boolean(likes && connectedIds.every((id) => likes.has(id)));
+        })
+        .map((item) => item.ratingKey);
+    }
+
+    const everyoneFinished =
+      connectedIds.length > 0 &&
+      connectedIds.every((id) => (sm.swipedByParticipant.get(id)?.size ?? 0) >= sm.deck.length);
+    sm.status = everyoneFinished ? 'finished' : 'active';
+  }
+
   private getKnockoutCandidates(sm: SwipeMatchInternal): MediaSummary[] {
     const byKey = new Map(sm.deck.map((item) => [item.ratingKey, item]));
     const matched = sm.matchedRatingKeys
@@ -840,8 +490,19 @@ export class RoomManager {
   startSwipeKnockout(room: RoomInstance, actorName: string): SwipeKnockoutState {
     const sm = room.swipeMatch;
     if (!sm) {
-      throw new Error('No active Swipe Match session.');
+      throw new Error('No active swipe deck in this session.');
     }
+
+    const connectedIds = [...room.participants.values()]
+      .filter((p) => p.isConnected)
+      .map((p) => p.id);
+    const unfinishedCount = connectedIds.filter(
+      (id) => (sm.swipedByParticipant.get(id)?.size ?? 0) < sm.deck.length
+    ).length;
+    if (unfinishedCount > 0) {
+      throw new Error('Waiting for everyone to finish swiping before starting 1v1 Knockout.');
+    }
+
     const candidates = this.getKnockoutCandidates(sm);
     if (candidates.length < 2) {
       throw new Error('Need at least 2 matched or liked titles to start a 1v1 Knockout.');
@@ -852,7 +513,8 @@ export class RoomManager {
       ...bracket,
       votesByParticipantId: {},
       tied: false,
-      lastTieBreakMessage: null
+      lastTieBreakMessage: null,
+      lastCoinFlip: null
     };
     sm.knockout = knockout;
     this.broadcast(room, {
@@ -904,7 +566,10 @@ export class RoomManager {
     const majorityCount = Math.floor(requiredIds.length / 2) + 1;
 
     let winnerKey: string | null = null;
-    if (leftVotes >= majorityCount || (totalVotes >= requiredIds.length && leftVotes > rightVotes)) {
+    if (
+      leftVotes >= majorityCount ||
+      (totalVotes >= requiredIds.length && leftVotes > rightVotes)
+    ) {
       winnerKey = leftKey;
     } else if (
       rightVotes >= majorityCount ||
@@ -919,7 +584,8 @@ export class RoomManager {
         ...nextBracket,
         votesByParticipantId: {},
         tied: false,
-        lastTieBreakMessage: null
+        lastTieBreakMessage: null,
+        lastCoinFlip: null
       };
     } else {
       sm.knockout = {
@@ -959,32 +625,34 @@ export class RoomManager {
     const nextBracket = advanceKnockoutBracket(ko, winner.ratingKey);
     const lastTieBreakMessage =
       mode === 'coinflip'
-        ? `🎲 Coin flip picked "${winner.title}"!`
-        : `⚡ ${actorName} broke the tie with "${winner.title}"!`;
+        ? `Coin flip picked "${winner.title}"!`
+        : `${actorName} broke the tie with "${winner.title}"!`;
+
+    const lastCoinFlip: KnockoutCoinFlip | null =
+      mode === 'coinflip'
+        ? {
+            id: crypto.randomUUID(),
+            leftTitle: activeMatch.left.title,
+            rightTitle: activeMatch.right.title,
+            leftThumb: activeMatch.left.thumb,
+            rightThumb: activeMatch.right.thumb,
+            winnerSide: winner.ratingKey === activeMatch.left.ratingKey ? 'left' : 'right',
+            winnerTitle: winner.title,
+            triggeredBy: actorName,
+            createdAtMs: Date.now()
+          }
+        : null;
 
     sm.knockout = {
       ...nextBracket,
       votesByParticipantId: {},
       tied: false,
-      lastTieBreakMessage
+      lastTieBreakMessage,
+      lastCoinFlip
     };
 
     this.broadcastSwipeUpdate(room);
     return sm.knockout;
-  }
-
-  async playSwipeMatchItem(
-    room: RoomInstance,
-    ratingKey: string,
-    actorName: string
-  ): Promise<MediaDetails> {
-    const plex = this.getEffectivePlexClient(room);
-    if (!plex) throw new Error('Plex server is not connected');
-    const playableKey = await plex.resolvePlayableRatingKey(ratingKey);
-    const details = await this.setRoomMedia(room, playableKey, actorName, 0);
-    room.swipeMatch = null;
-    this.broadcastSwipeUpdate(room);
-    return details;
   }
 
   private serializeSwipeMatch(sm: SwipeMatchInternal | null): SwipeMatchState | null {
@@ -1028,7 +696,7 @@ export class RoomManager {
     }
   }
 
-  // ── Moderation ─────────────────────────────────────────────────────────────
+  // ── Moderation & Artwork Guard ─────────────────────────────────────────────
 
   kickParticipant(room: RoomInstance, actorId: string, targetId: string): boolean {
     if (actorId === targetId) return false;
@@ -1037,25 +705,20 @@ export class RoomManager {
 
     room.kickedParticipantIds.add(targetId);
     target.isConnected = false;
-    target.isBuffering = false;
-    target.isReady = false;
 
     for (const sock of target.sockets) {
       if (sock.readyState === 1) {
         this.sendToSocket(sock, {
           type: 'room:kicked',
-          reason: 'You were removed from this screening room by the host.'
+          reason: 'You were removed from this picker session by the host.'
         });
         sock.close(4008, 'Kicked by host');
       }
     }
     target.sockets.clear();
 
-    const syncRes = room.sync.removeParticipant(targetId);
-    void this.deps.streamManager.stopParticipantStreams(room.code, targetId);
-    if (syncRes.changed) {
-      this.broadcast(room, { type: 'playback:sync', playback: syncRes.state });
-    }
+    this.recomputeSwipeMatchProgress(room);
+
     this.broadcast(room, {
       type: 'room:participants',
       participants: this.serializeParticipants(room)
@@ -1063,87 +726,20 @@ export class RoomManager {
     this.broadcast(room, {
       type: 'room:notice',
       level: 'warning',
-      message: `${target.name} was removed from the room.`
+      message: `${target.name} was removed from the session.`
     });
-    return true;
-  }
-
-  muteParticipant(room: RoomInstance, targetId: string, muted: boolean): boolean {
-    const target = room.participants.get(targetId);
-    if (!target) return false;
-    target.isMuted = muted;
-    this.broadcast(room, {
-      type: 'room:participants',
-      participants: this.serializeParticipants(room)
-    });
-    this.broadcast(room, {
-      type: 'room:notice',
-      level: 'info',
-      message: `${target.name} was ${muted ? 'muted in chat' : 'unmuted'} by the host.`
-    });
-    return true;
-  }
-
-  transferHost(room: RoomInstance, fromHostId: string, targetId: string): boolean {
-    if (fromHostId === targetId) return false;
-    const from = room.participants.get(fromHostId);
-    const target = room.participants.get(targetId);
-    if (!from || !target || !target.isConnected) return false;
-
-    from.role = 'guest';
-    target.role = 'host';
-
-    for (const p of [from, target]) {
-      for (const sock of p.sockets) {
-        this.sendToSocket(sock, {
-          type: 'room:snapshot',
-          snapshot: this.serializeSnapshotFor(room, p.id),
-          selfParticipantId: p.id,
-          selfRole: p.role
-        });
-      }
+    if (room.swipeMatch) {
+      this.broadcastSwipeUpdate(room);
     }
-    this.broadcast(room, {
-      type: 'room:notice',
-      level: 'info',
-      message: `${target.name} is now the room host.`
-    });
     return true;
   }
-
-  // ── Artwork Guard & Serialization ──────────────────────────────────────────
 
   isArtworkAllowedForRoom(room: RoomInstance, artworkPath: string): boolean {
     if (!artworkPath.startsWith('/')) return false;
-    if (room.currentMedia) {
-      if (room.currentMedia.thumb === artworkPath || room.currentMedia.art === artworkPath) {
+    if (!room.swipeMatch) return false;
+    for (const item of room.swipeMatch.deck) {
+      if (item.thumb === artworkPath || item.art === artworkPath) {
         return true;
-      }
-      if (
-        room.currentMedia.nextEpisode &&
-        (room.currentMedia.nextEpisode.thumb === artworkPath ||
-          room.currentMedia.nextEpisode.art === artworkPath)
-      ) {
-        return true;
-      }
-    }
-    for (const item of room.queue) {
-      if (item.media.thumb === artworkPath || item.media.art === artworkPath) {
-        return true;
-      }
-    }
-    if (room.poll) {
-      for (const opt of room.poll.options) {
-        if (opt.media.thumb === artworkPath || opt.media.art === artworkPath) {
-          return true;
-        }
-      }
-    }
-    if (room.swipeMatch) {
-      for (const item of room.swipeMatch.deck) {
-        if (item.thumb === artworkPath || item.art === artworkPath) {
-          return true;
-        }
       }
     }
     return false;
@@ -1156,50 +752,28 @@ export class RoomManager {
         id: p.id,
         name: p.name,
         role: p.role,
-        isConnected: p.isConnected,
-        isBuffering: p.isBuffering,
-        isCasting: p.isCasting,
-        isMuted: p.isMuted,
-        isReady: p.isReady,
-        plexScrobbleLinked: Boolean(p.personalPlexToken),
-        driftMs: p.driftMs
+        isConnected: p.isConnected
       }));
   }
 
   serializeSnapshotFor(room: RoomInstance, participantId?: string): RoomSnapshot {
-    const wh = this.deps.getWebhookConfig();
+    const meta = this.deps.getServerMeta?.() ?? {};
     return {
       code: room.code,
       name: room.name,
-      purpose: room.purpose,
       hasPin: Boolean(room.pinHash),
-      hostOnlyControl: room.sync.getHostOnlyControl(),
-      streamMode: room.streamMode,
-      ecoQuality: room.ecoQuality,
-      currentMedia: room.currentMedia,
-      queue: [...room.queue],
-      playback: room.sync.getState(),
+      serverMachineId: meta.serverMachineId,
+      serverName: meta.serverName,
       participants: this.serializeParticipants(room),
-      chatHistory: [...room.chatHistory],
-      poll: room.poll,
-      readyCheck: { ...room.readyCheck },
       swipeMatch: this.serializeSwipeMatch(room.swipeMatch),
-      selfSwipeOrder: participantId ? room.swipeMatch?.orderByParticipant.get(participantId) : undefined,
+      selfSwipeOrder: participantId
+        ? room.swipeMatch?.orderByParticipant.get(participantId)
+        : undefined,
       selfSwipedKeys:
         participantId && room.swipeMatch?.swipedByParticipant.get(participantId)
           ? [...room.swipeMatch.swipedByParticipant.get(participantId)!]
-          : undefined,
-      hasWebhook: Boolean(wh.webhookUrl)
+          : undefined
     };
-  }
-
-  pushChatMessage(room: RoomInstance, msg: ChatMessage): void {
-    room.chatHistory.push(msg);
-    if (room.chatHistory.length > 100) {
-      room.chatHistory.shift();
-    }
-    room.lastActiveAtMs = Date.now();
-    this.broadcast(room, { type: 'chat:message', message: msg });
   }
 
   sendToSocket(ws: WebSocket, event: ServerEvent): void {
@@ -1219,54 +793,8 @@ export class RoomManager {
     }
   }
 
-  reportAllParticipantsTimeline(
-    room: RoomInstance,
-    media: MediaDetails,
-    state: 'playing' | 'paused' | 'stopped',
-    timeMs: number
-  ): void {
-    const baseUrl = this.deps.getPlexUrl();
-    if (!baseUrl) return;
-
-    const tokens = new Set<string>();
-    for (const p of room.participants.values()) {
-      if (p.isConnected && p.personalPlexToken) {
-        tokens.add(p.personalPlexToken);
-      }
-    }
-    if (tokens.size === 0) return;
-
-    for (const token of tokens) {
-      const client = new PlexClient({
-        baseUrl,
-        token,
-        clientId: this.deps.clientIdentifier,
-        fetchFn: this.deps.fetchFn
-      });
-      void client.reportTimeline({
-        ratingKey: media.ratingKey,
-        state,
-        timeMs,
-        durationMs: media.durationMs
-      });
-
-      if (media.durationMs > 0 && timeMs / media.durationMs >= 0.9) {
-        let scrobbled = room.scrobbledKeysByToken.get(token);
-        if (!scrobbled) {
-          scrobbled = new Set();
-          room.scrobbledKeysByToken.set(token, scrobbled);
-        }
-        if (!scrobbled.has(media.ratingKey)) {
-          scrobbled.add(media.ratingKey);
-          void client.scrobble(media.ratingKey);
-        }
-      }
-    }
-  }
-
-  private async runRoomMaintenance(): Promise<void> {
+  private runRoomMaintenance(): void {
     const now = Date.now();
-
     for (const [key, room] of this.rooms.entries()) {
       const anyConnected = [...room.participants.values()].some((p) => p.isConnected);
       if (anyConnected) {
@@ -1279,21 +807,7 @@ export class RoomManager {
         }
       }
 
-      if (room.currentMedia && anyConnected) {
-        const state = room.sync.getState();
-        if (state.status === 'playing' || state.status === 'buffering') {
-          const posMs = room.sync.getProjectedPositionMs(now);
-          this.reportAllParticipantsTimeline(room, room.currentMedia, 'playing', posMs);
-        }
-      }
-
       if (!anyConnected && now - room.lastActiveAtMs > 30 * 60_000) {
-        if (room.readyCountdownTimer) {
-          clearTimeout(room.readyCountdownTimer);
-          room.readyCountdownTimer = null;
-        }
-        room.sync.destroy();
-        await this.deps.streamManager.stopRoomStreams(room.code);
         this.rooms.delete(key);
       }
     }
@@ -1301,12 +815,6 @@ export class RoomManager {
 
   async shutdown(): Promise<void> {
     clearInterval(this.maintenanceTimer);
-    for (const room of this.rooms.values()) {
-      if (room.readyCountdownTimer) {
-        clearTimeout(room.readyCountdownTimer);
-      }
-      room.sync.destroy();
-    }
     this.rooms.clear();
   }
 }

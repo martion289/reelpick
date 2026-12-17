@@ -6,49 +6,11 @@ import { buildApp } from '../../app.js';
 import {
   GUEST_COOKIE_NAME,
   HOST_COOKIE_NAME,
+  LEGACY_HOST_COOKIE_NAME,
   isAllowedWsOrigin,
   signSessionToken
 } from '../../auth/tokens.js';
 import { resolveRoomParticipant } from '../../context.js';
-import { validateWebhookUrl } from '../../notifications/webhook.js';
-
-const MOCK_PLEX_MEDIA = {
-  MediaContainer: {
-    Metadata: [
-      {
-        ratingKey: '555',
-        type: 'movie',
-        title: 'Inception',
-        year: 2010,
-        duration: 8_880_000,
-        thumb: '/library/metadata/555/thumb/123',
-        art: '/library/metadata/555/art/456',
-        Media: [
-          {
-            Part: [
-              {
-                id: 777,
-                Stream: [
-                  { id: 1, streamType: 1, codec: 'h264', displayTitle: '1080p' },
-                  { id: 2, streamType: 2, codec: 'aac', displayTitle: 'English (AAC)', selected: true },
-                  {
-                    id: 3,
-                    streamType: 3,
-                    codec: 'srt',
-                    displayTitle: 'English (SRT)',
-                    languageCode: 'en',
-                    key: '/library/streams/3'
-                  }
-                ]
-              }
-            ]
-          }
-        ],
-        Marker: [{ type: 'intro', startTimeOffset: 10_000, endTimeOffset: 75_000 }]
-      }
-    ]
-  }
-};
 
 function createMockFetch(): typeof fetch {
   return (async (input: RequestInfo | URL) => {
@@ -59,13 +21,13 @@ function createMockFetch(): typeof fetch {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
-    if (url.includes('/library/metadata/555')) {
-      return new Response(JSON.stringify(MOCK_PLEX_MEDIA), {
+    if (url.includes('/photo/:/transcode')) {
+      return new Response(new Uint8Array([1, 2, 3]), {
         status: 200,
-        headers: { 'content-type': 'application/json' }
+        headers: { 'content-type': 'image/jpeg' }
       });
     }
-    if (url.includes('/library/sections/') && url.includes('/all')) {
+    if (url.includes('/library/sections/1/all')) {
       return new Response(
         JSON.stringify({
           MediaContainer: {
@@ -76,7 +38,8 @@ function createMockFetch(): typeof fetch {
                 title: 'Inception',
                 year: 2010,
                 duration: 8_880_000,
-                audienceRating: 8.8
+                audienceRating: 8.8,
+                thumb: '/library/metadata/555/thumb/123'
               },
               {
                 ratingKey: '556',
@@ -84,7 +47,18 @@ function createMockFetch(): typeof fetch {
                 title: 'Short Indie',
                 year: 2022,
                 duration: 5_100_000,
-                audienceRating: 6.9
+                audienceRating: 6.9,
+                thumb: '/library/metadata/556/thumb/456'
+              },
+              {
+                ratingKey: '557',
+                type: 'movie',
+                title: 'Elf',
+                year: 2003,
+                duration: 5_820_000,
+                audienceRating: 7.4,
+                summary: 'Raised by Santa elves at the North Pole, Buddy travels to New York for Christmas.',
+                thumb: '/library/metadata/557/thumb/789'
               }
             ]
           }
@@ -92,10 +66,41 @@ function createMockFetch(): typeof fetch {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
+    if (url.includes('/library/sections/2/all')) {
+      return new Response(
+        JSON.stringify({
+          MediaContainer: {
+            Metadata: [
+              {
+                ratingKey: '601',
+                type: 'show',
+                title: 'Dash & Lily',
+                year: 2020,
+                duration: 1_500_000,
+                audienceRating: 7.5,
+                summary: 'A whirlwind holiday Christmas romance across New York City.'
+              }
+            ]
+          }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (url.includes('/collections') || url.includes('/genre')) {
+      return new Response(
+        JSON.stringify({ MediaContainer: { Directory: [], Metadata: [] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
     if (url.includes('/library/sections')) {
       return new Response(
         JSON.stringify({
-          MediaContainer: { Directory: [{ key: '1', title: 'Movies', type: 'movie' }] }
+          MediaContainer: {
+            Directory: [
+              { key: '1', title: 'Movies', type: 'movie' },
+              { key: '2', title: 'TV Shows', type: 'show' }
+            ]
+          }
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
@@ -104,7 +109,7 @@ function createMockFetch(): typeof fetch {
   }) as typeof fetch;
 }
 
-describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
+describe('Security, Guest Isolation, Setup & OAuth Return', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -114,7 +119,7 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
   });
 
   async function setupTestServer(options: { preconfigure?: boolean } = {}) {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syncreel-test-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelpick-test-'));
     tempDirs.push(dataDir);
 
     const secret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -124,7 +129,7 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
         DATA_DIR: dataDir,
         ...(options.preconfigure !== false ? { APP_SECRET: secret } : {}),
         PLEX_URL: 'http://127.0.0.1:32400',
-        PUBLIC_URL: 'https://watch.example.com'
+        PUBLIC_URL: 'https://swipe.example.com'
       },
       fetchFn: createMockFetch(),
       serveStatic: false
@@ -132,11 +137,11 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
 
     if (options.preconfigure !== false) {
       built.ctx.storage.setOwnerAuth({
-        plexToken: 'super-secret-plex-token',
+        plexToken: 'super-secret-media-token',
         plexUserId: 42,
         username: 'HostOwner',
         serverMachineId: 'mock-machine',
-        serverName: 'HomePlex',
+        serverName: 'HomeServer',
         plexUrl: 'http://127.0.0.1:32400',
         updatedAtMs: Date.now()
       });
@@ -160,7 +165,7 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
         kind: 'host',
         role: 'friend',
         plexUserId: 99,
-        username: 'PlexFriend',
+        username: 'FriendUser',
         exp: Date.now() + 3_600_000
       },
       activeSecret
@@ -181,22 +186,31 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
     }
   });
 
-  it('isolates Plex/Admin routes from guests, Plex friends, and Guest Preview tabs', async () => {
+  it('isolates library/admin routes, enforces deck-scoped artwork access, and supports legacy wt_host cookies', async () => {
     const { app, ctx, hostCookie, friendCookie } = await setupTestServer();
     try {
       const healthRes = await app.inject({ method: 'GET', url: '/api/health' });
       expect(healthRes.statusCode).toBe(200);
       expect(healthRes.json().hostAuthenticated).toBe(true);
 
-      // Unauthenticated cannot browse Plex
+      // Legacy wt_host cookie continues authenticating owners seamlessly
+      const legacyMe = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { cookie: `${LEGACY_HOST_COOKIE_NAME}=${hostCookie}` }
+      });
+      expect(legacyMe.statusCode).toBe(200);
+      expect(legacyMe.json().authenticated).toBe(true);
+
+      // Unauthenticated cannot browse library
       const unauthLib = await app.inject({ method: 'GET', url: '/api/plex/libraries' });
       expect(unauthLib.statusCode).toBe(401);
 
-      // Friend blocked when allowPlexFriends is false; allowed to browse Plex when true, still 403 on /api/admin
+      // Friend blocked when allowPlexFriends is false; allowed to browse libraries when true, still 403 on /api/admin
       ctx.storage.setFriendAuth({
         plexToken: 'friend-token',
         plexUserId: 99,
-        username: 'PlexFriend',
+        username: 'FriendUser',
         updatedAtMs: Date.now()
       });
       ctx.storage.updateSettings({ allowPlexFriends: false });
@@ -222,19 +236,21 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
       });
       expect(friendBlockedAdmin.statusCode).toBe(403);
 
-      // Host creates PIN-protected room
+      // Host creates PIN-protected session with auto-dealt swipe deck
       const createRes = await app.inject({
         method: 'POST',
         url: '/api/rooms',
         headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` },
-        payload: { name: 'Friday Screening', slug: 'friday-night', pin: '2468' }
+        payload: {
+          name: 'Friday Picker',
+          slug: 'friday-night',
+          pin: '2468',
+          autoStartSwipe: { category: 'wildcard', libraryFilter: 'all', genre: null, unwatchedOnly: false, deckSize: 10 }
+        }
       });
       expect(createRes.statusCode).toBe(201);
       const { code } = createRes.json() as { code: string };
       expect(code).toBe('friday-night');
-
-      const room = ctx.roomManager.getRoom(code)!;
-      await ctx.roomManager.setRoomMedia(room, '555', 'HostOwner');
 
       // Wrong PIN rejected
       const badJoin = await app.inject({
@@ -248,57 +264,32 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
       const goodJoin = await app.inject({
         method: 'POST',
         url: `/api/rooms/${code}/join`,
-        payload: { name: 'GuestAlex', pin: '2468', previewGuest: true }
+        payload: { name: 'GuestAlex', pin: '2468' }
       });
       expect(goodJoin.statusCode).toBe(200);
       const { guestToken } = goodJoin.json() as { guestToken: string };
       expect(guestToken).toBeTruthy();
 
-      // Even if wt_host cookie is present, x-syncreel-role: guest isolates the Guest Preview tab!
-      const previewLib = await app.inject({
+      // Guest cannot browse host libraries
+      const guestLib = await app.inject({
         method: 'GET',
         url: '/api/plex/libraries',
-        headers: {
-          cookie: `${HOST_COOKIE_NAME}=${hostCookie}`,
-          'x-syncreel-role': 'guest',
-          'x-syncreel-guest-token': guestToken
-        }
+        headers: { cookie: `${GUEST_COOKIE_NAME}=${guestToken}` }
       });
-      expect(previewLib.statusCode).toBe(403);
+      expect(guestLib.statusCode).toBe(403);
 
-      // Guest blocked from minting stream outside active ratingKey
-      const badStream = await app.inject({
-        method: 'POST',
-        url: `/api/rooms/${code}/stream`,
-        headers: {
-          'x-syncreel-role': 'guest',
-          'x-syncreel-guest-token': guestToken
-        },
-        payload: { ratingKey: '999', quality: 'original' }
+      // Guest CAN load artwork belonging to active swipe deck, blocked from probing arbitrary paths
+      const goodArt = await app.inject({
+        method: 'GET',
+        url: `/api/rooms/${code}/artwork?path=${encodeURIComponent('/library/metadata/555/thumb/123')}`,
+        headers: { cookie: `${GUEST_COOKIE_NAME}=${guestToken}` }
       });
-      expect(badStream.statusCode).toBe(403);
+      expect(goodArt.statusCode).toBe(200);
 
-      // Guest CAN mint stream for active ratingKey without leaking Plex token
-      const goodStream = await app.inject({
-        method: 'POST',
-        url: `/api/rooms/${code}/stream`,
-        headers: {
-          'x-syncreel-role': 'guest',
-          'x-syncreel-guest-token': guestToken
-        },
-        payload: { ratingKey: '555', quality: '720p-4m' }
-      });
-      expect(goodStream.statusCode).toBe(200);
-      expect(JSON.stringify(goodStream.json())).not.toContain('super-secret-plex-token');
-
-      // Guest blocked from probing arbitrary artwork
       const badArt = await app.inject({
         method: 'GET',
         url: `/api/rooms/${code}/artwork?path=${encodeURIComponent('/library/metadata/999/thumb/1')}`,
-        headers: {
-          'x-syncreel-role': 'guest',
-          'x-syncreel-guest-token': guestToken
-        }
+        headers: { cookie: `${GUEST_COOKIE_NAME}=${guestToken}` }
       });
       expect(badArt.statusCode).toBe(403);
     } finally {
@@ -306,22 +297,20 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
     }
   });
 
-  it('blocks SSRF webhook URLs and untrusted WebSocket origins', () => {
-    expect(validateWebhookUrl('https://discord.com/api/webhooks/123/abc').valid).toBe(true);
-    expect(validateWebhookUrl('http://127.0.0.1:8080/hook').valid).toBe(false);
-    expect(validateWebhookUrl('https://192.168.0.10/hook').valid).toBe(false);
-    expect(validateWebhookUrl('https://localhost/hook').valid).toBe(false);
-
-    expect(isAllowedWsOrigin('https://watch.example.com', 'https://watch.example.com', 'watch.example.com')).toBe(true);
-    expect(isAllowedWsOrigin('https://evil.attacker', 'https://watch.example.com', 'watch.example.com')).toBe(false);
+  it('validates untrusted WebSocket origins', () => {
+    expect(
+      isAllowedWsOrigin('https://swipe.example.com', 'https://swipe.example.com', 'swipe.example.com')
+    ).toBe(true);
+    expect(
+      isAllowedWsOrigin('https://evil.attacker', 'https://swipe.example.com', 'swipe.example.com')
+    ).toBe(false);
   });
 
-  it('enables allowPlexFriends by default, discovers curated categories, preloads initialRatingKey, and isolates single-account couple seats', async () => {
+  it('enables allowPlexFriends by default, discovers curated categories with serverMachineId, and isolates single-account couple seats', async () => {
     const { app, ctx, hostCookie } = await setupTestServer();
     try {
       expect(ctx.storage.getSettings().allowPlexFriends).toBe(true);
 
-      // Curated category discovery returns serverMachineId + filtered items
       const discoverShort = await app.inject({
         method: 'GET',
         url: '/api/plex/discover?category=short-sweet&filter=movie&count=10',
@@ -335,26 +324,33 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
       expect(shortBody.serverMachineId).toBe('mock-machine');
       expect(shortBody.items.some((i) => i.ratingKey === '556')).toBe(true);
 
-      // Creating a picker room pre-deals swipe deck and supports initialRatingKey preload
-      const watchCreate = await app.inject({
+      const discoverChristmas = await app.inject({
+        method: 'GET',
+        url: '/api/plex/discover?category=wildcard&filter=movie&genre=Christmas&count=10',
+        headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` }
+      });
+      expect(discoverChristmas.statusCode).toBe(200);
+      const christmasBody = discoverChristmas.json() as {
+        items: Array<{ ratingKey: string; type: string; title: string }>;
+      };
+      expect(christmasBody.items.map((i) => i.ratingKey)).toEqual(['557']);
+      expect(christmasBody.items[0].type).toBe('movie');
+
+      const pickerCreate = await app.inject({
         method: 'POST',
         url: '/api/rooms',
         headers: { cookie: `${HOST_COOKIE_NAME}=${hostCookie}` },
         payload: {
-          name: 'Inception Night',
-          purpose: 'picker',
-          initialRatingKey: '555',
+          name: 'Couple Picker',
           autoStartSwipe: { category: 'award-winning', libraryFilter: 'all', genre: null, unwatchedOnly: false, deckSize: 10 }
         }
       });
-      expect(watchCreate.statusCode).toBe(201);
-      const { code, purpose } = watchCreate.json() as { code: string; purpose: string };
-      expect(purpose).toBe('picker');
+      expect(pickerCreate.statusCode).toBe(201);
+      const { code } = pickerCreate.json() as { code: string };
       const createdRoom = ctx.roomManager.getRoom(code)!;
-      expect(createdRoom.currentMedia?.ratingKey).toBe('555');
       expect(createdRoom.swipeMatch?.deck.length).toBeGreaterThan(0);
 
-      // Partner 2 joins with the SAME wt_host Plex cookie via forceGuestSeat: true
+      // Partner 2 joins with the SAME rp_host cookie via forceGuestSeat: true
       const partnerJoin = await app.inject({
         method: 'POST',
         url: `/api/rooms/${code}/join`,
@@ -390,8 +386,8 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
     }
   });
 
-  it('builds strict same-origin forwardUrl and uses SyncReel product branding on PIN creation', async () => {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syncreel-oauth-test-'));
+  it('builds strict same-origin forwardUrl and uses ReelPick product branding on PIN creation', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelpick-oauth-test-'));
     tempDirs.push(dataDir);
 
     let capturedProductHeader: string | undefined;
@@ -413,7 +409,7 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
         NODE_ENV: 'test',
         DATA_DIR: dataDir,
         APP_SECRET: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-        PUBLIC_URL: 'https://watch.example.com'
+        PUBLIC_URL: 'https://swipe.example.com'
       },
       fetchFn: mockFetch,
       serveStatic: false
@@ -424,45 +420,44 @@ describe('Security, Guest Isolation, Setup & Role Boundaries', () => {
         method: 'POST',
         url: '/api/auth/plex/pin',
         headers: { host: 'swipe.example.com', 'x-forwarded-proto': 'https' },
-        payload: { returnPath: '/swipe?category=unwatched' }
+        payload: { returnPath: '/?category=unwatched' }
       });
       expect(validPin.statusCode).toBe(200);
-      expect(capturedProductHeader).toBe('SyncReel');
+      expect(capturedProductHeader).toBe('ReelPick');
 
       const { authUrl } = validPin.json() as { authUrl: string };
       const authParams = new URLSearchParams(authUrl.split('#?')[1] ?? '');
-      expect(authParams.get('context[device][product]')).toBe('SyncReel');
+      expect(authParams.get('context[device][product]')).toBe('ReelPick');
       expect(authParams.get('forwardUrl')).toBe(
-        'https://swipe.example.com/swipe?category=unwatched&authPin=987654'
+        'https://swipe.example.com/?category=unwatched&authPin=987654'
       );
 
       for (const badPath of ['https://evil.com/x', '//evil.com/x', '/\\evil.com', '/bad\r\n']) {
         const badRes = await app.inject({
           method: 'POST',
           url: '/api/auth/plex/pin',
-          headers: { host: 'watch.example.com', 'x-forwarded-proto': 'https' },
+          headers: { host: 'swipe.example.com', 'x-forwarded-proto': 'https' },
           payload: { returnPath: badPath }
         });
         expect(badRes.statusCode).toBe(200);
         const badBody = badRes.json() as { authUrl: string };
         const badParams = new URLSearchParams(badBody.authUrl.split('#?')[1] ?? '');
         const forward = new URL(badParams.get('forwardUrl')!);
-        expect(forward.origin).toBe('https://watch.example.com');
+        expect(forward.origin).toBe('https://swipe.example.com');
         expect(forward.pathname).toBe('/');
         expect(forward.searchParams.get('authPin')).toBe('987654');
       }
 
-      // Empty body POST (without returnPath) still succeeds cleanly
       const emptyPin = await app.inject({
         method: 'POST',
         url: '/api/setup/plex/pin',
-        headers: { host: 'watch.example.com', 'x-forwarded-proto': 'https' }
+        headers: { host: 'swipe.example.com', 'x-forwarded-proto': 'https' }
       });
       expect(emptyPin.statusCode).toBe(200);
       const emptyParams = new URLSearchParams(
         ((emptyPin.json() as { authUrl: string }).authUrl.split('#?')[1] ?? '')
       );
-      expect(emptyParams.get('forwardUrl')).toBe('https://watch.example.com/?setupPin=987654');
+      expect(emptyParams.get('forwardUrl')).toBe('https://swipe.example.com/?setupPin=987654');
     } finally {
       await app.close();
     }

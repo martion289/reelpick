@@ -15,9 +15,9 @@ COPY apps/web/index.html apps/web/vite.config.ts apps/web/
 COPY apps/web/public apps/web/public
 COPY apps/web/src apps/web/src
 
-RUN npm run build --workspace=@syncreel/shared \
- && npm run build --workspace=@syncreel/server \
- && npm run build --workspace=@syncreel/web
+RUN npm run build --workspace=@reelpick/shared \
+ && npm run build --workspace=@reelpick/server \
+ && npm run build --workspace=@reelpick/web
 
 # Stage 2: Minimal production runtime
 FROM node:22-alpine AS runner
@@ -31,7 +31,7 @@ COPY package.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
 
-RUN npm install --omit=dev --workspace=@syncreel/shared --workspace=@syncreel/server --include-workspace-root
+RUN npm install --omit=dev --workspace=@reelpick/shared --workspace=@reelpick/server --include-workspace-root
 
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/server/dist apps/server/dist

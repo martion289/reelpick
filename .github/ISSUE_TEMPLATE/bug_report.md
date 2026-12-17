@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a playback, sync, or setup issue in SyncReel
+about: Report a swiping, knockout, QR session, or setup issue in ReelPick
 title: "[Bug]: "
 labels: bug
 ---
@@ -15,9 +15,7 @@ A clear description of the bug.
 ### Environment
 - Deployment method: (Docker Compose / bare Node / reverse proxy)
 - Reverse proxy: (Caddy / Nginx / Traefik / Cloudflare Tunnel)
-- Plex Media Server version:
-- Client browser / device: (Chrome / Safari iOS / Chromecast / Smart TV)
-- Subtitle / media container format (if playback issue): (e.g. MKV HEVC + embedded ASS)
+- Client browser / device: (Chrome / Safari iOS / Android PWA)
 
 ### Relevant container logs
 ```text

@@ -1,17 +1,17 @@
 import type { FastifyRequest } from 'fastify';
-import type { ParticipantRole, UserRole } from '@syncreel/shared';
+import type { ParticipantRole, UserRole } from '@reelpick/shared';
 import type { AppConfig } from './config.js';
 import type { StateStorage } from './storage.js';
 import {
   GUEST_COOKIE_NAME,
   HOST_COOKIE_NAME,
+  LEGACY_HOST_COOKIE_NAME,
   PinRateLimiter,
   verifySessionToken,
   type GuestSessionPayload,
   type HostSessionPayload
 } from './auth/tokens.js';
 import type { PlexClient } from './plex/client.js';
-import type { StreamSessionManager } from './plex/streamProxy.js';
 import type { RoomManager } from './rooms/roomManager.js';
 
 export interface PendingSetupSession {
@@ -29,7 +29,6 @@ export interface AppContext {
   getPlexUrl: () => string;
   getPlexClient: () => PlexClient | null;
   refreshPlexClient: () => void;
-  streamManager: StreamSessionManager;
   roomManager: RoomManager;
   pinLimiter: PinRateLimiter;
   pendingSetups: Map<string, PendingSetupSession>;
@@ -46,24 +45,12 @@ export interface AuthenticatedPlexUser {
   serverName: string;
 }
 
-function isPreviewGuestRequest(req: FastifyRequest): boolean {
-  const headerRole = req.headers['x-syncreel-role'];
-  if (typeof headerRole === 'string' && headerRole.toLowerCase() === 'guest') {
-    return true;
-  }
-  const q = req.query as Record<string, string | undefined> | undefined;
-  return q?.asGuest === '1';
-}
-
 export function getHostAuthSession(
   req: FastifyRequest,
   ctx: AppContext
 ): AuthenticatedPlexUser | null {
-  if (isPreviewGuestRequest(req)) {
-    return null;
-  }
-
-  const token = req.cookies?.[HOST_COOKIE_NAME];
+  const token =
+    req.cookies?.[HOST_COOKIE_NAME] || req.cookies?.[LEGACY_HOST_COOKIE_NAME];
   const payload = verifySessionToken<HostSessionPayload>(token, ctx.config.appSecret, 'host');
   if (!payload) return null;
 
@@ -91,7 +78,7 @@ export function getHostAuthSession(
         email: friend.email,
         thumb: friend.thumb,
         plexToken: friend.plexToken,
-        serverName: owner?.serverName ?? 'Plex Media Server'
+        serverName: owner?.serverName ?? 'Media Server'
       };
     }
   }
@@ -103,15 +90,9 @@ export function getGuestSession(
   req: FastifyRequest,
   ctx: AppContext
 ): GuestSessionPayload | null {
-  const headerGuest = req.headers['x-syncreel-guest-token'];
+  const headerGuest = req.headers['x-reelpick-guest-token'];
   const q = req.query as Record<string, string | undefined> | undefined;
   const queryGuest = q?.guestToken;
-
-  if (isPreviewGuestRequest(req)) {
-    const raw =
-      (typeof headerGuest === 'string' ? headerGuest : undefined) || queryGuest;
-    return verifySessionToken<GuestSessionPayload>(raw, ctx.config.appSecret, 'guest');
-  }
 
   const token =
     (typeof headerGuest === 'string' ? headerGuest : undefined) ||
@@ -124,21 +105,20 @@ export function resolveRoomParticipant(
   req: FastifyRequest,
   ctx: AppContext,
   roomCode: string
-): { id: string; name: string; role: ParticipantRole; personalPlexToken?: string } | null {
+): { id: string; name: string; role: ParticipantRole } | null {
   const guest = getGuestSession(req, ctx);
   const host = getHostAuthSession(req, ctx);
 
-  // Explicit single-account 2nd-device seat or guest preview tab takes priority over host cookie
+  // Explicit single-account 2nd-device seat takes priority over shared host cookie
   if (
     guest &&
     guest.roomCode.toUpperCase() === roomCode.trim().toUpperCase() &&
-    (guest.isSeat || isPreviewGuestRequest(req))
+    guest.isSeat
   ) {
     return {
       id: guest.participantId,
       name: guest.name,
-      role: 'guest',
-      personalPlexToken: host?.plexToken
+      role: 'guest'
     };
   }
 
@@ -146,8 +126,7 @@ export function resolveRoomParticipant(
     return {
       id: `host-${host.plexUserId}`,
       name: host.username,
-      role: 'host',
-      personalPlexToken: host.plexToken
+      role: 'host'
     };
   }
 

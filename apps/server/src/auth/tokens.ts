@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import type { UserRole } from '@syncreel/shared';
+import type { UserRole } from '@reelpick/shared';
 
-export const HOST_COOKIE_NAME = 'wt_host';
-export const GUEST_COOKIE_NAME = 'wt_guest';
+export const HOST_COOKIE_NAME = 'rp_host';
+export const LEGACY_HOST_COOKIE_NAME = 'wt_host';
+export const GUEST_COOKIE_NAME = 'rp_guest';
 
 export interface HostSessionPayload {
   kind: 'host';

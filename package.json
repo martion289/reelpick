@@ -1,13 +1,13 @@
 {
-  "name": "syncreel",
-  "version": "1.0.0",
+  "name": "reelpick",
+  "version": "3.0.0",
   "private": true,
   "license": "MIT",
-  "description": "Self-hosted Watch Together PWA for Plex Media Server",
-  "homepage": "https://github.com/martion289/syncreel#readme",
+  "description": "Self-hosted Movie Night Picker & 1v1 Knockout PWA",
+  "homepage": "https://github.com/martion289/reelpick#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/martion289/syncreel.git"
+    "url": "https://github.com/martion289/reelpick.git"
   },
   "workspaces": [
     "packages/*",
@@ -15,9 +15,9 @@
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "npm run build --workspace=@syncreel/shared && npm run build --workspace=@syncreel/server && npm run build --workspace=@syncreel/web",
-    "typecheck": "npm run typecheck --workspace=@syncreel/shared && npm run typecheck --workspace=@syncreel/server && npm run typecheck --workspace=@syncreel/web",
-    "test": "npm run test --workspace=@syncreel/server && npm run test --workspace=@syncreel/web"
+    "build": "npm run build --workspace=@reelpick/shared && npm run build --workspace=@reelpick/server && npm run build --workspace=@reelpick/web",
+    "typecheck": "npm run typecheck --workspace=@reelpick/shared && npm run typecheck --workspace=@reelpick/server && npm run typecheck --workspace=@reelpick/web",
+    "test": "npm run test --workspace=@reelpick/server && npm run test --workspace=@reelpick/web"
   },
   "engines": {
     "node": ">=22.0.0"

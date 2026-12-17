@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v2';
-const CACHE_NAME = `syncreel-shell-${CACHE_VERSION}`;
+const CACHE_VERSION = 'v3';
+const CACHE_NAME = `reelpick-shell-${CACHE_VERSION}`;
 const SHELL_URLS = ['/', '/manifest.json', '/offline.html', '/favicon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -14,7 +14,11 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k.startsWith('syncreel-shell-') && k !== CACHE_NAME)
+          .filter(
+            (k) =>
+              (k.startsWith('reelpick-shell-') || k.startsWith('syncreel-shell-')) &&
+              k !== CACHE_NAME
+          )
           .map((k) => caches.delete(k))
       )
     )
@@ -29,37 +33,31 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (
-    url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/ws') ||
-    url.pathname.endsWith('.m3u8') ||
-    url.pathname.endsWith('.ts') ||
-    url.pathname.endsWith('.m4s') ||
-    url.pathname.endsWith('.vtt')
-  ) {
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) {
     return;
   }
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request).catch(async () => (await caches.match('/offline.html')) || new Response('Offline', { status: 503 }))
+      fetch(request).catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match('/offline.html')) || Response.error();
+      })
     );
     return;
   }
 
-  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/') || url.pathname === '/favicon.svg') {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((res) => {
-            if (res.ok && res.type === 'basic') {
-              const copy = res.clone();
-              void caches.open(CACHE_NAME).then((c) => c.put(request, copy));
-            }
-            return res;
-          })
-      )
-    );
-  }
+  event.respondWith(
+    caches.match(request).then(
+      (cached) =>
+        cached ||
+        fetch(request).then((res) => {
+          if (res.ok && (url.pathname.startsWith('/assets/') || SHELL_URLS.includes(url.pathname))) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
+          }
+          return res;
+        })
+    )
+  );
 });
